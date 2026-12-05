@@ -8,6 +8,7 @@
     :originalContent="originalContent"
     :reasoning="reasoning"
     :mode="mode"
+    :initial-view-mode="initialViewMode"
     :reasoningMode="reasoningMode"
     :enabledActions="enabledActions"
     :height="height"
@@ -15,6 +16,7 @@
     :loading="loading"
     :streaming="streaming"
     :enable-stop="enableStop"
+    :token-usage="tokenUsage"
     :preview-suspended="isShowingFullscreen"
     :compareService="compareService"
     :test-id="testId"
@@ -58,6 +60,7 @@ import { computed, ref, inject, type Ref } from 'vue'
 
 import OutputDisplayCore from './OutputDisplayCore.vue';
 import OutputDisplayFullscreen from './OutputDisplayFullscreen.vue';
+import type { LLMTokenUsage } from '@prompt-optimizer/core';
 import type { AppServices } from '../types/services';
 import type { OutputRecord } from '../utils/output-document'
 
@@ -76,6 +79,7 @@ interface Props {
   reasoning?: string
   title?: string // title is used by fullscreen wrapper, but keep it here for compatibility
   mode: 'readonly' | 'editable'
+  initialViewMode?: 'render' | 'source'
   reasoningMode?: 'show' | 'hide' | 'auto'
   enableCopy?: boolean // Mapped to enabledActions
   enableFullscreen?: boolean // Mapped to enabledActions
@@ -87,17 +91,20 @@ interface Props {
   loading?: boolean
   enableStop?: boolean
   streaming?: boolean
+  tokenUsage?: LLMTokenUsage | null
 
   /** 透传给 OutputDisplayCore 的 data-testid（挂在根节点） */
   testId?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
+    enableStop: true,
     enableCopy: true,
     enableFullscreen: true,
     enableEdit: true,
     enableDiff: true,
     enableFavorite: true,
+    tokenUsage: null,
     testId: undefined,
 });
 

@@ -74,7 +74,7 @@
                         :selected-model="selectedOptimizeModelKeyModel"
                         test-id-prefix="basic-system"
                         :label="t('promptOptimizer.originalPrompt')"
-                        :placeholder="t('promptOptimizer.placeholder')"
+                        :placeholder="t('promptOptimizer.systemPromptPlaceholder')"
                         :model-label="t('promptOptimizer.optimizeModel')"
                         :template-label="t('promptOptimizer.templateLabel')"
                         :button-text="t('promptOptimizer.optimize')"
@@ -92,7 +92,7 @@
 
 
                         <template #model-select>
-                            <TextModelSelector
+                            <TextModelSelector parameters
                                 v-model="selectedOptimizeModelKeyModel"
                                 data-testid="basic-system-model-select"
                                 :options="modelSelection.textModelOptions"
@@ -234,6 +234,18 @@
                       :compact="isCompact" :running="isAnyVariantRunning" :can-use-four-columns="canUseFourColumns"
                       run-test-id="basic-system-test-run-all"
                       @run="runAllVariants">
+                      <template #actions>
+                        <SaveTestResultExamplesBatchButton
+                          sub-mode-key="basic-system"
+                          :content="logic.optimizedPrompt.value || logic.prompt.value"
+                          :original-content="logic.prompt.value"
+                          function-mode="basic"
+                          optimization-mode="system"
+                          :variant-ids="saveExampleReadyVariantIds"
+                          :disabled="isAnyVariantRunning"
+                          test-id="save-test-examples-batch-basic-system"
+                        />
+                      </template>
                       <template #comparison>
                         <CompareRoleSummary :entries="compareRoleConfig.entries.value"
                           :warning="compareToolbarStatus?.label" :disabled="isAnyVariantRunning" @click="openCompareRoleConfig" />
@@ -274,7 +286,6 @@
                             </template>
                           </FocusAnalyzeButton>
                         </template>
-                        <CompareHelpButton v-if="!isCompact && activeVariantIds.length >= 2" />
                       </template>
                     </TestWorkspaceToolbar>
 
@@ -316,7 +327,7 @@
                                         </div>
                                         <div class="variant-cell__model">
                                             <NText v-if="isCompact" depth="2" class="test-settings-label">{{ t('test.model') }}</NText>
-                                            <TextModelSelector
+                                            <TextModelSelector parameters
                                                 :data-testid="getVariantModelTestId(id)"
                                                 :model-value="variantModelKeyModels[id].value"
                                                 @update:model-value="(value) => { variantModelKeyModels[id].value = String(value ?? '') }"
@@ -370,13 +381,15 @@
                                     :content="getVariantResult(id).result"
                                     :output-record="getVariantResult(id)"
                                     :reasoning="getVariantResult(id).reasoning"
+                                    :placeholder="t('test.emptyHint.basicSystem')"
                                     :streaming="variantRunning[id]"
+                                    :token-usage="getVariantResult(id)?.tokenUsage"
                                     :enableCopy="true"
                                     :enableFullscreen="true"
                                     :enableEdit="false"
                                     :enableDiff="false"
                                     :enableFavorite="false"
-                                    reasoningMode="hide"
+                                    reasoningMode="auto"
                                     mode="readonly"
                                     :style="{ height: '100%', minHeight: '0' }"
                                 >
@@ -392,7 +405,7 @@
                                                 :original-content="logic.prompt.value"
                                                 function-mode="basic"
                                                 optimization-mode="system"
-                                                :disabled="variantRunning[id] || isVariantStale(id)"
+                                                :disabled="variantRunning[id] || variantFailed[id]"
                                                 :test-id="`save-test-example-basic-system-${id}`"
                                             />
                                             <EvaluationScoreBadge
@@ -531,16 +544,17 @@ import { NButton, NCard, NFlex, NIcon, NText } from 'naive-ui'
 import InputPanelUI from '../InputPanel.vue'
 import PromptPanelUI from '../PromptPanel.vue'
 import WorkspaceUtilityMenu from '../common/WorkspaceUtilityMenu.vue'
-import ThemedTooltip from '../common/ThemedTooltip.vue'
 import { resolveSourceAssetRef } from '../../utils/source-asset'
 import { beginOutputStream } from '../../utils/output-document'
+import { setOutputTokenUsage } from '../../utils/token-usage'
+import { hashString } from '../../utils/prompt-variables'
 import TestInputSection from '../TestInputSection.vue'
 import TestImageAttachmentControl from '../TestImageAttachmentControl.vue'
 import OutputDisplay from '../OutputDisplay.vue'
 import SaveTestResultExampleButton from '../SaveTestResultExampleButton.vue'
+import SaveTestResultExamplesBatchButton from '../SaveTestResultExamplesBatchButton.vue'
 import {
   AnalyzeActionIcon,
-  CompareHelpButton,
   CompareRoleConfigDialog,
   EvaluationPanel,
   EvaluationScoreBadge,
@@ -845,6 +859,10 @@ const { sourceAreaFeedback, pulseSourceAreaForSelection } =
 const isAnyVariantRunning = computed(() => activeVariantIds.value.some((id) => !!variantRunning[id]))
 
 const getVariantLabel = (id: TestVariantId) => ({ a: 'A', b: 'B', c: 'C', d: 'D' }[id])
+// 可批量保存为示例的测试列：与单列保存按钮的可用条件保持一致
+const saveExampleReadyVariantIds = computed(() =>
+  activeVariantIds.value.filter((id) => hasVariantResult(id) && !variantRunning[id] && !variantFailed[id])
+)
 
 const handleVariantVersionChange = (id: TestVariantId, value: string | number) => {
   const selection = value as TestPanelVersionValue
@@ -912,15 +930,6 @@ const hasVariantResult = (id: TestVariantId) => {
   return !!result?.result.trim() && (!result.status || result.status === 'complete')
 }
 
-// 用于 stale 判定：生成短且稳定的指纹，避免把长文本写入持久化存储
-const hashString = (input: string): string => {
-  let hash = 5381
-  for (let i = 0; i < input.length; i++) {
-    hash = ((hash << 5) + hash) ^ input.charCodeAt(i)
-  }
-  return (hash >>> 0).toString(36)
-}
-
 // 图片最多可达 5 MiB；只在图片本身变化时计算一次，避免每次渲染、每列 stale 检查都重复扫描 base64。
 const testImageFingerprint = computed(() => session.testImageB64
   ? hashString(`${session.testImageMimeType || 'image/png'}:${session.testImageB64}`)
@@ -957,8 +966,6 @@ const getVariantVersionLabel = (id: TestVariantId): string => {
   )
 }
 
-const getVariantResolvedVersion = (id: TestVariantId): number =>
-  resolveTestPrompt(variantVersionModels[id].value).resolvedVersion
 
 const compareReadyVariantIds = computed(() =>
   activeVariantIds.value.filter((id) => hasVariantResult(id) && !isVariantStale(id))
@@ -981,9 +988,6 @@ const compareRoleConfig = useCompareRoleConfig({
   persistedRoleSignatures: toRef(session, 'compareSnapshotRoleSignatures'),
   persistRoles: (roles, signatures) => session.updateCompareSnapshotRoles(roles, signatures),
 })
-const compareRoleEntryMap = computed(() =>
-  Object.fromEntries(compareRoleConfig.entries.value.map((entry) => [entry.id, entry]))
-)
 const compareToolbarStatus = computed(() =>
   activeVariantIds.value.length >= 2
     ? buildCompareToolbarStatus(
@@ -1102,20 +1106,37 @@ const runVariant = async (
     evaluationHandler.clearBeforeTest()
   }
 
-  variantResults.value[id] = { result: '', reasoning: '', requestPrompt: `[system]\n${input.systemPrompt}\n\n[user]\n${input.userPrompt}` }
+  const inputImages = opts?.inputImages ?? getTestInputImages()
+  const initialTestImageAssetId = inputImages.length > 0 ? session.testImageAssetId?.trim() || undefined : undefined
+  variantResults.value[id] = {
+    result: '',
+    reasoning: '',
+    requestPrompt: `[system]\n${input.systemPrompt}\n\n[user]\n${input.userPrompt}`,
+    runSnapshot: {
+      prompt: input.systemPrompt,
+      modelKey: input.modelKey,
+      version: variantVersionModels[id].value,
+      input: {
+        text: input.userPrompt,
+        ...(initialTestImageAssetId ? { images: [{ kind: 'asset', assetId: initialTestImageAssetId }] } : {}),
+      },
+    },
+  }
   variantRunning[id] = true
   variantFailed[id] = false
-  const inputImages = opts?.inputImages ?? getTestInputImages()
   const runFingerprint = opts?.runFingerprint ?? getVariantFingerprint(id)
 
   const stream = beginOutputStream(variantResults.value[id], session, `test:${id}`)
+  let capturedUsage: unknown
   try {
     const callbacks = {
       signal: stream.signal,
                 onToken: stream.onToken,
       onReasoningToken: stream.onReasoningToken,
-      onComplete: () => {
-        // 由 finally 统一收尾
+      onComplete: (response?: { metadata?: { usage?: unknown } }) => {
+        if (!stream.signal.aborted) {
+          capturedUsage = response?.metadata?.usage
+        }
       },
       onError: (error: Error) => {
         throw error
@@ -1140,9 +1161,6 @@ const runVariant = async (
       )
     }
 
-    if (!opts?.silentSuccess) {
-      toast.success(t('toast.success.testComplete'))
-    }
     return true
   } catch (error) {
     variantFailed[id] = true
@@ -1156,11 +1174,30 @@ const runVariant = async (
     return false
   } finally {
     stream.finish(variantFailed[id])
+    if (!variantFailed[id] && !stream.signal.aborted && stream.document.isCurrent && capturedUsage !== undefined) {
+      setOutputTokenUsage(stream.document.record, capturedUsage)
+    }
     if (stream.document.isCurrent) {
+      if (
+        inputImages.length > 0 &&
+        !variantResults.value[id]?.runSnapshot?.input?.images?.length &&
+        session.testImageAssetId &&
+        session.testImageB64 === inputImages[0]?.b64 &&
+        variantResults.value[id]?.runSnapshot?.input
+      ) {
+        variantResults.value[id].runSnapshot!.input!.images = [{ kind: 'asset', assetId: session.testImageAssetId }]
+      }
       variantRunning[id] = false
       variantLastRunFingerprint.value[id] = variantFailed[id] ? `failed:${runFingerprint}` : runFingerprint
       if (opts?.persist !== false) {
-        void session.saveSession()
+        const saved = await session.saveSession()
+        if (stream.document.isCurrent && !stream.signal.aborted) {
+          if (!saved) {
+            toast.warning(t('workspace.testResultSaveFailed'))
+          } else if (!variantFailed[id] && !opts?.silentSuccess) {
+            toast.success(t('toast.success.testComplete'))
+          }
+        }
       }
     }
   }
@@ -1194,11 +1231,13 @@ const runAllVariants = useWorkspaceTestBatch({
           runFingerprint: runFingerprints[id],
           onError: (error) => runErrors.push(error),
         }),
-      complete: (results) => {
-        void session.saveSession()
-
+      complete: async (results) => {
+        const saved = await session.saveSession()
+        if (!saved) {
+          toast.warning(t('workspace.testResultSaveFailed'))
+        }
         if (results.every(Boolean)) {
-          toast.success(t('toast.success.testComplete'))
+          if (saved) toast.success(t('toast.success.testComplete'))
         } else {
           const imageProviderMessage = sharedInputImages.length > 0
             ? getSafeImageProviderErrorMessage(runErrors[0], sharedInputImages)

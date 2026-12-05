@@ -35,11 +35,19 @@ const messages = {
       "multiImageMinHint": "再添加一张图片后即可开始多图生图",
       "multiImageReadyHint": "请至少上传两张图片，再开始多图生图",
       "selectImage": "选择",
+      "replaceImage": "替换",
+      "replaceImageAriaLabel": "替换图片",
+      "requestSize": "{count} 张图片 · 预计 API 上传 {size}",
+      "requestSizeWillCompress": "{count} 张图片 · 预计 API 上传 {size} · 优化前将自动压缩至约 {limit}",
       "optimizeTemplate": "优化模板",
       "templatePlaceholder": "请选择模板",
       "textModel": "文本模型",
       "modelPlaceholder": "选择模型",
       "optimizing": "优化中...",
+      "cancelOptimization": "取消优化",
+      "optimizationCancelled": "已取消优化",
+      "firstTokenTimeout": "模型 90 秒内未返回任何内容，请检查网络、模型能力或稍后重试",
+      "totalTimeout": "优化超过 3 分钟，已自动停止；已返回的内容会保留",
       "optimizePrompt": "优化提示词",
       "extractFromImage": "参考图",
       "extracting": "提取中",
@@ -48,10 +56,13 @@ const messages = {
       "extractFailed": "图片提取失败"
     },
     "referenceImage": {
+      "pickHint": "点击、拖入或粘贴参考图",
+      "analyzing": "正在识别参考图…",
+      "generate": "生成提示词",
       "replicateAction": "复刻",
-      "replicateActionDescription": "忽略当前提示词，以参考图为主反推提示词和变量",
+      "replicateActionDescription": "根据参考图生成可复用的提示词，并替换当前提示词",
       "styleLearnAction": "风格学习",
-      "styleLearnActionDescription": "保留当前提示词主体，只学习参考图的风格、构图和色彩",
+      "styleLearnActionDescription": "保留当前提示词主体，融合参考图的风格、构图和色彩，并更新当前提示词",
       "styleLearnDisabledHint": "请先输入你想画什么",
       "processingStatus": "处理中",
       "readyStatus": "已生成",
@@ -62,7 +73,7 @@ const messages = {
       "variablePreview": "提取到的变量",
       "noVariables": "当前还没有提取到变量",
       "applyToPrompt": "应用到当前提示词",
-      "applySuccess": "已写入当前提示词"
+      "applySuccess": "已更新当前提示词"
     },
     "generation": {
       "imageModel": "图像模型",
@@ -73,7 +84,7 @@ const messages = {
       "processing": "处理中",
       "validationFailed": "当前配置或模型不支持该操作",
       "generateFailed": "图像生成失败",
-      "missingRequiredFields": "请选择图像模型并确保有有效的提示词",
+      "missingRequiredFields": "请先选择图像模型（可在「模型连接 → 图像」中添加）并确保有有效的提示词",
       "missingVariables": "检测到缺失或未填变量：{vars}",
       "forbiddenTemplateSyntax": "不支持使用未转义 Mustache 语法（如三花括号或 & 标签），请使用普通变量占位符",
       "inputImageRequired": "请先上传输入图像（图生图模式需要输入图）",
@@ -98,11 +109,13 @@ const messages = {
     "upload": {
       "title": "上传参考图片",
       "dragText": "点击或拖拽上传图片",
+      "dropToUpload": "松开即可上传",
       "fileRequirements": "支持最大 50MB 的 PNG/JPEG，大图会自动预处理",
       "uploadFailed": "上传失败",
       "uploadSuccess": "上传成功",
       "preparedSuccess": "图片已完成模型兼容性处理：{before} → {after}",
       "preparedBatchSuccess": "已为模型兼容性处理 {count} 张图片",
+      "batchBudgetApplied": "本次请求的参考图已压缩，预计上传 {size}",
       "processingFailed": "图片处理失败，请尝试更小的图片",
       "confirmTitle": "确认处理图片",
       "confirmDescription": "为满足模型输入限制，将调整 {count} 张图片的尺寸或重新编码；处理后的文件大小可能略有增加。",
@@ -136,8 +149,8 @@ const messages = {
         "placeholder": "请输入配置名称"
       },
       "displayName": {
-        "label": "显示名称",
-        "placeholder": "请输入显示名称"
+        "label": "连接名称",
+        "placeholder": "输入连接名称"
       },
       "enabled": {
         "label": "启用状态"
@@ -195,7 +208,7 @@ const messages = {
       }
     },
     "model": {
-      "section": "模型配置",
+      "section": "默认模型",
       "label": "选择模型",
       "placeholder": "请选择模型",
       "loading": "正在加载模型...",
@@ -209,8 +222,8 @@ const messages = {
       "selectRequired": "请选择一个模型进行测试",
       "count": "共 {count} 个模型",
       "capabilities": "模型能力",
-      "empty": "暂无图像模型配置",
-      "addFirst": "添加第一个图像模型",
+      "empty": "暂无图像连接，请先在「模型连接 → 图像」中添加",
+      "addFirst": "添加图像连接",
       "staticLoaded": "已加载静态模型",
       "noStaticModels": "没有静态模型",
       "staticLoadFailed": "加载静态模型失败",
@@ -233,6 +246,20 @@ const messages = {
       "advancedConfigDescription": "可选，用于覆盖默认模型参数"
     },
     "params": {
+      "outputFormat": {
+        "label": "输出格式",
+        "description": "选择输出格式，留空则使用模型默认格式",
+        "png": "PNG 图片",
+        "gif": "GIF 动图"
+      },
+      "frameCount": {
+        "label": "GIF 帧数",
+        "description": "可选，2–16 帧；未设置时由模型决定，通常为 9 帧"
+      },
+      "frameDuration": {
+        "label": "GIF 帧间隔（毫秒）",
+        "description": "可选，数值越小播放越快；未设置时通常为 200 毫秒/帧"
+      },
       "size": {
         "label": "图像尺寸",
         "description": "生成图像的分辨率/尺寸，如 1024x1024"

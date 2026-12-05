@@ -13,9 +13,25 @@
       @update:show="(value) => !value && close()"
     >
       <template #header-extra>
+        <DocHelpButton
+          v-if="!isCompact"
+          topic="models"
+          test-id="model-manager-help-button"
+          style="margin-right: 8px"
+        />
         <NButton v-if="hasDesktopNetwork" @click="showNetworkSettings = true" style="margin-right: 12px" data-testid="network-settings-open">
           {{ t('networkSettings.title') }}
         </NButton>
+        <NTooltip v-if="activeTab === 'text' && showSubscriptionShortcut" trigger="manual" :show="shortcutHint">
+          <template #trigger>
+            <NButton quaternary circle class="subscription-shortcut" :aria-label="t('chatgptSubscription.connect')"
+              data-testid="chatgpt-subscription-shortcut" @mouseenter="shortcutHint = true" @mouseleave="shortcutHint = false"
+              @focus="shortcutHint = true" @blur="shortcutHint = false" @click="textManagerRef?.openSubscription()">
+              <span class="subscription-shortcut-logo"><img :src="chatgptLogo" width="17" height="17" alt="" /></span>
+            </NButton>
+          </template>
+          {{ t('chatgptSubscription.connect') }}
+        </NTooltip>
         <NButton
           v-if="activeTab === 'text'"
           type="primary"
@@ -38,6 +54,10 @@
           </template>
           {{ isCompact ? t('common.add') : t('modelManager.addImageModel') }}
         </NButton>
+        <NButton v-else-if="activeTab === 'video'" type="primary" ghost data-testid="add-video-model" @click="videoListRef?.openAdd()">
+          <template #icon><UiFilePlus2 /></template>
+          {{ isCompact ? t('common.add') : t('video.addModel') }}
+        </NButton>
       </template>
 
       <div class="model-manager-content" data-testid="model-manager-dialog">
@@ -49,9 +69,13 @@
           animated
           class="model-manager-tabs"
         >
-          <NTabPane name="text" :tab="t('modelManager.textModels')" />
-          <NTabPane name="image" :tab="t('modelManager.imageModels')" />
-          <NTabPane name="function" :tab="t('modelManager.functionModels')" />
+          <NTabPane
+            v-for="tab in modelTabs"
+            :key="tab.name"
+            :name="tab.name"
+            :tab="t(isCompact && tab.compactLabel ? tab.compactLabel : tab.label)"
+            :tab-props="{ 'aria-label': t(tab.label) }"
+          />
         </NTabs>
 
         <div class="model-manager-panel">
@@ -68,6 +92,7 @@
                 :active="show && activeTab === 'text'"
                 ref="textManagerRef"
                 @models-updated="handleTextModelsUpdated"
+                @subscription-availability="showSubscriptionShortcut = !$event"
               />
               <ImageModelManager
                 v-show="activeTab === 'image'"
@@ -76,6 +101,7 @@
                 @clone="handleCloneImageModel"
                 @add="handleAddImageModel"
               />
+              <VideoModelPanel v-if="activeTab === 'video'" ref="videoListRef" />
               <FunctionModelManager
                 v-show="activeTab === 'function'"
                 ref="functionManagerRef"
@@ -99,14 +125,18 @@
 </template>
 
 <script setup lang="ts">
+import chatgptLogo from '../assets/chatgpt-logo-white.svg'
 import { FilePlus2 as UiFilePlus2 } from '@lucide/vue'
 import NModal from "./common/AdaptiveModal.vue"
+import DocHelpButton from "./common/DocHelpButton.vue"
 import { inject, nextTick, onMounted, onUnmounted, provide, ref, watch, type Ref } from 'vue'
 
 import { useI18n } from 'vue-i18n'
-import { NButton, NCard,  NTabs, NTabPane } from 'naive-ui'
+import { NButton, NCard, NTooltip, NTabs, NTabPane } from 'naive-ui'
 import type { ImageModelConfig } from '@prompt-optimizer/core'
 import ImageModelEditModal from './ImageModelEditModal.vue'
+import VideoModelPanel from './video-mode/VideoModelPanel.vue'
+import { isVideoExtension } from '../stores/session/useVideoCreateSession'
 import ImageModelManager from './ImageModelManager.vue'
 import TextModelManager from './TextModelManager.vue'
 import FunctionModelManager from './FunctionModelManager.vue'
@@ -128,9 +158,16 @@ const emit = defineEmits(['modelsUpdated', 'close', 'select', 'update:show'])
 const { t } = useI18n()
 const { isCompact } = useWorkspaceLayout()
 
-const activeTab = ref<'text' | 'image' | 'function'>('text')
+const extension = isVideoExtension()
+const modelTabs = [
+  { name: 'text', label: 'modelManager.textModels' },
+  { name: 'image', label: 'modelManager.imageModels' },
+  { name: 'video', label: 'modelManager.videoConnections' },
+  { name: 'function', label: 'modelManager.functionModels', compactLabel: 'modelManager.functions' },
+].filter(tab => tab.name !== 'video' || !extension)
+const activeTab = ref<'text' | 'image' | 'video' | 'function'>('text')
 const scrollAreaRef = ref<HTMLElement | null>(null)
-const compactScrollTop = { text: 0, image: 0, function: 0 }
+const compactScrollTop = { text: 0, image: 0, video: 0, function: 0 }
 watch(activeTab, async (tab, previous) => {
   if (!isCompact.value) return
   compactScrollTop[previous] = scrollAreaRef.value?.scrollTop ?? 0
@@ -139,6 +176,8 @@ watch(activeTab, async (tab, previous) => {
     scrollAreaRef.value.scrollTop = compactScrollTop[tab]
   }
 }, { flush: 'pre' })
+const showSubscriptionShortcut = ref(false)
+const shortcutHint = ref(false)
 const hasDesktopNetwork = typeof window !== 'undefined' && !!window.electronAPI?.network
 const showNetworkSettings = ref(false)
 const textManagerRef = ref<InstanceType<typeof TextModelManager> | null>(null)
@@ -152,7 +191,19 @@ const openImageModel = async (id: string) => {
   await nextTick()
   handleEditImageModel(id)
 }
-defineExpose({ openTextModel, openImageModel })
+const videoListRef = ref<InstanceType<typeof VideoModelPanel> | null>(null)
+const openVideoModel = async (id: string) => {
+  activeTab.value = 'video'
+  await nextTick()
+  await videoListRef.value?.openEdit(id)
+}
+const openAddConnection = async (tab: 'text' | 'image' | 'video') => {
+  activeTab.value = tab
+  await nextTick()
+  if (tab === 'video') return videoListRef.value?.openAdd()
+  return openAddForActiveTab()
+}
+defineExpose({ openTextModel, openImageModel, openVideoModel, openAddConnection })
 const imageListRef = ref<InstanceType<typeof ImageModelManager> | null>(null)
 const functionManagerRef = ref<InstanceType<typeof FunctionModelManager> | null>(null)
 const showImageModelEdit = ref(false)
@@ -231,7 +282,7 @@ if (typeof window !== 'undefined') {
   const tabHandler = (e: Event) => {
     try {
       const tab = (e as CustomEvent).detail
-      if (tab === 'text' || tab === 'image' || tab === 'function') activeTab.value = tab
+      if (tab === 'text' || tab === 'image' || (tab === 'video' && !extension) || tab === 'function') activeTab.value = tab
     } catch {
       // 静默处理错误
     }
@@ -242,6 +293,8 @@ if (typeof window !== 'undefined') {
 </script>
 
 <style scoped>
+.subscription-shortcut { margin-inline-end: 6px; }
+.subscription-shortcut-logo { display: grid; place-items: center; background: #171717; border-radius: 50%; height: 27px; width: 27px; }
 .model-manager-content {
   flex: 1;
   display: flex;

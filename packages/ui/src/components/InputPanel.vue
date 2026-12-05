@@ -70,6 +70,8 @@
                         </NIcon>
                     </template>
                 </NButton>
+                <!-- 标题栏前置动作插槽（位于全屏/折叠图标左侧） -->
+                <slot name="header-actions"></slot>
                 <!-- 全屏按钮 -->
                 <NButton
                     type="tertiary"
@@ -126,6 +128,8 @@
             :data-testid="`${testIdPrefix}-input`"
         />
 
+        <slot v-if="$slots['input-extra']" name="input-extra" />
+
         <!-- 控制面板 -->
         <OptimizationControls :compact="compact" :model-label="modelLabel" :template-label="templateLabel">
           <template #model><slot name="model-select" /></template>
@@ -138,6 +142,7 @@
                         v-if="showAnalyzeButton"
                         type="default"
                         size="medium"
+                        :title="$t('promptOptimizer.analyzeTooltip')"
                         :data-testid="`${testIdPrefix}-analyze-button`"
                         @click="$emit('analyze')"
                         :loading="analyzeLoading"
@@ -156,7 +161,7 @@
                         :loading="loading"
                         :disabled="analyzeLoading || loading || disabled || !modelValue.trim()"
                     >
-                        {{ compact ? buttonText : loading ? loadingText : buttonText }}
+                        {{ compact ? (compactButtonText || buttonText) : loading ? loadingText : buttonText }}
                     </NButton>
                 </template>
         </OptimizationControls>
@@ -222,6 +227,7 @@ interface Props {
     templateLabel?: string;
     /** 提交按钮文本 */
     buttonText: string;
+    compactButtonText?: string;
     /** 加载中文本 */
     loadingText: string;
     /** 是否正在加载 */

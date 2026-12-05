@@ -85,7 +85,7 @@
                   </NFormItem>
 
                   <NFormItem :show-feedback="!isCompact"
-                    v-else
+                    v-else-if="formData.functionMode === 'image'"
                     :label="t('favorites.dialog.imageModeLabel')"
                   >
                     <NSelect
@@ -407,6 +407,7 @@ import { useToast } from '../composables/ui/useToast'
 import { useTagSuggestions } from '../composables/ui/useTagSuggestions'
 import type { AppServices } from '../types/services'
 import { getI18nErrorMessage } from '../utils/error'
+import { persistFavoriteExampleImages } from '../utils/favorite-example-images'
 import { buildFavoriteMediaMetadata, parseFavoriteMediaMetadata } from '../utils/favorite-media'
 import { normalizeFavoriteFunctionMode } from '../utils/favorite-mode'
 import {
@@ -449,14 +450,14 @@ interface Props {
   mode?: 'create' | 'save' | 'edit'
   content?: string
   originalContent?: string
-  currentFunctionMode?: 'basic' | 'context' | 'pro' | 'image' | 'arena'
+  currentFunctionMode?: 'basic' | 'context' | 'pro' | 'image' | 'video' | 'arena'
   currentOptimizationMode?: 'system' | 'user'
   prefill?: {
     title?: string
     description?: string
     category?: string
     tags?: string[]
-    functionMode?: 'basic' | 'context' | 'image'
+    functionMode?: 'basic' | 'context' | 'image' | 'video'
     optimizationMode?: 'system' | 'user'
     imageSubMode?: 'text2image' | 'image2image' | 'multiimage'
     metadata?: Record<string, unknown>
@@ -523,7 +524,7 @@ const formData = reactive({
   content: '',
   category: '',
   tags: [] as string[],
-  functionMode: 'basic' as 'basic' | 'context' | 'image',
+  functionMode: 'basic' as 'basic' | 'context' | 'image' | 'video',
   optimizationMode: 'system' as 'system' | 'user' | undefined,
   imageSubMode: undefined as 'text2image' | 'image2image' | 'multiimage' | undefined,
 })
@@ -928,78 +929,14 @@ const buildMediaMetadataForSave = async () => {
   })
 }
 
-const persistSourcesForFavoriteAssets = async (sources: string[]) => {
-  const normalizedSources = dedupeStrings(
-    sources.map((item) => String(item || '').trim()).filter(Boolean),
-  )
-  const preferredStorage = getPreferredStorageService()
-  const assetIds: string[] = []
-  const fallbackSources: string[] = []
-
-  for (const source of normalizedSources) {
-    if (!preferredStorage) {
-      fallbackSources.push(source)
-      continue
-    }
-
-    try {
-      const assetId = await persistImageSourceAsAssetId({
-        source,
-        storageService: preferredStorage,
-        sourceType: 'uploaded',
-      })
-
-      if (assetId) {
-        assetIds.push(assetId)
-      } else {
-        fallbackSources.push(source)
-      }
-    } catch (error) {
-      console.warn('[FavoriteEditorForm] Failed to persist example image source:', error)
-      fallbackSources.push(source)
-    }
-  }
-
-  return {
-    assetIds: dedupeStrings(assetIds),
-    fallbackSources: dedupeStrings(fallbackSources),
-  }
-}
-
-const buildReproducibilityDraftForSave = async () => {
-  const examples: FavoriteReproducibilityExample[] = []
-
-  for (const example of toRaw(reproducibilityExamples.value)) {
-    const exampleImages = await persistSourcesForFavoriteAssets(example.images || [])
-    const inputImages = await persistSourcesForFavoriteAssets(example.inputImages || [])
-
-    examples.push({
-      ...example,
-      messages: example.messages?.map((message) => ({ ...message })) || [],
-      parameters: { ...example.parameters },
-      outputText: example.outputText,
-      images: exampleImages.fallbackSources,
-      imageAssetIds: dedupeStrings([
-        ...(example.imageAssetIds || []),
-        ...exampleImages.assetIds,
-      ]),
-      inputImages: inputImages.fallbackSources,
-      inputImageAssetIds: dedupeStrings([
-        ...(example.inputImageAssetIds || []),
-        ...inputImages.assetIds,
-      ]),
-      metadata: example.metadata ? { ...example.metadata } : undefined,
-    })
-  }
-
-  return {
-    variables: toRaw(reproducibilityVariables.value).map((variable) => ({
-      ...variable,
-      options: [...variable.options],
-    })),
-    examples,
-  }
-}
+const buildReproducibilityDraftForSave = () => persistFavoriteExampleImages(
+  {
+    examples: toRaw(reproducibilityExamples.value),
+    variables: toRaw(reproducibilityVariables.value),
+  },
+  services?.value?.favoriteImageStorageService,
+  services?.value?.imageStorageService,
+)
 
 const handleBeforeImageUpload = async (options: { file: UploadFileInfo }) => {
   const raw = (options.file as unknown as { file?: Blob | null }).file
@@ -1074,6 +1011,7 @@ const functionModeOptions = computed(() => [
   { label: t('favorites.dialog.functionModes.basic'), value: 'basic' },
   { label: t('favorites.dialog.functionModes.context'), value: 'context' },
   { label: t('favorites.dialog.functionModes.image'), value: 'image' },
+  { label: t('nav.videoMode'), value: 'video' },
 ])
 
 const optimizationModeOptions = computed(() => {
@@ -1101,14 +1039,14 @@ const imageSubModeOptions = computed(() => [
   { label: t('imageMode.multiimage'), value: 'multiimage' },
 ])
 
-const handleFunctionModeChange = (mode: 'basic' | 'context' | 'image') => {
+const handleFunctionModeChange = (mode: 'basic' | 'context' | 'image' | 'video') => {
   formData.functionMode = mode
 
   if (mode === 'basic' || mode === 'context') {
     formData.optimizationMode = formData.optimizationMode || 'system'
     formData.imageSubMode = undefined
   } else {
-    formData.imageSubMode = formData.imageSubMode || 'text2image'
+    formData.imageSubMode = mode === 'image' ? formData.imageSubMode || 'text2image' : undefined
     formData.optimizationMode = undefined
   }
 }
@@ -1420,7 +1358,9 @@ watch(() => [
     ? normalizeFavoriteFunctionMode(prefill.functionMode)
     : null
 
-  if (prefillFunctionMode === 'image') {
+  if (prefillFunctionMode === 'video' || (!prefillFunctionMode && props.currentFunctionMode === 'video')) {
+    handleFunctionModeChange('video')
+  } else if (prefillFunctionMode === 'image') {
     formData.functionMode = 'image'
     formData.imageSubMode =
       prefill?.imageSubMode === 'image2image'

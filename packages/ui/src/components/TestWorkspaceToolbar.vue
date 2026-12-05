@@ -12,10 +12,15 @@
       </div></slot>
       <div v-if="!compact && $slots.comparison" class="test-comparison-entry"><slot name="comparison" /></div>
       <div v-if="!compact" class="test-global-actions">
-        <slot name="actions" />
         <NButton type="primary" size="small" :loading="running" :disabled="running || runDisabled"
           :data-testid="runTestId" @click="emit('run')">{{ runText || t('test.layout.runAll') }}</NButton>
+        <slot name="actions" />
         <slot name="evaluation" />
+        <DocHelpButton
+          v-if="helpTopic !== false"
+          :topic="helpTopic"
+          :test-id="`${helpTopic}-help-button`"
+        />
       </div>
     </div>
   </component>
@@ -24,7 +29,9 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { NButton, NCard, NRadioButton, NRadioGroup, NText } from 'naive-ui'
-defineProps<{
+import DocHelpButton from './common/DocHelpButton.vue'
+import type { DocHelpTopic } from '../docs/site-docs'
+withDefaults(defineProps<{
   count?: number
   running?: boolean
   compact?: boolean
@@ -34,7 +41,10 @@ defineProps<{
   runDisabled?: boolean
   runTestId: string
   columnTestIdPrefix?: string
-}>()
+  helpTopic?: DocHelpTopic | false
+}>(), {
+  helpTopic: 'testing-evaluation',
+})
 const emit = defineEmits<{ 'update:count': [value: 2 | 3 | 4]; run: [] }>()
 const updateCount = (value: unknown) => {
   if (value === 2 || value === 3 || value === 4) emit('update:count', value)
