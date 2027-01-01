@@ -17,7 +17,7 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 const isFunctionMode = (
   value: unknown,
 ): value is FavoritePrompt['functionMode'] =>
-  value === 'basic' || value === 'context' || value === 'image'
+  value === 'basic' || value === 'context' || value === 'image' || value === 'video'
 
 const isOptimizationMode = (
   value: unknown,
@@ -178,7 +178,7 @@ export const normalizeFavoriteRecord = (
 
   assertFavoriteMetadataHasNoInlineImages(nextMetadata)
 
-  let functionMode: FavoritePrompt['functionMode'] = isFunctionMode(raw.functionMode)
+  const functionMode: FavoritePrompt['functionMode'] = isFunctionMode(raw.functionMode)
     ? raw.functionMode
     : 'basic'
   let optimizationMode: FavoritePrompt['optimizationMode'] = isOptimizationMode(

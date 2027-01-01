@@ -6,12 +6,12 @@ const messages = {
     },
     "user": {
       "label": "變數模式",
-      "tooltip": "優化單條用戶提示詞，專注於變數和工具配置"
+      "tooltip": "用 {'{{'}變數{'}}'} 編寫可重複使用模板，在右側填入變數值測試"
     },
     "system": {
       "label": "多訊息模式",
-      "tooltip": "優化多條系統訊息，支援完整的對話管理",
-      "selectMessageHint": "請選擇一條 system/user 訊息以查看 V0/V1 結果"
+      "tooltip": "在多輪對話情境中，選定某條 system/user 訊息進行優化與測試",
+      "selectMessageHint": "請先選擇一條 system/user 訊息，即可查看並對比它的原始與優化版本"
     },
     "actions": {
       "globalVariables": "全局變數",
@@ -102,6 +102,7 @@ const messages = {
     "addFirstMessage": "新增您的第一則訊息",
     "addMessage": "新增訊息",
     "noTools": "暫無工具",
+    "toolsEmptyHint": "定義 Function Calling 工具名稱與 JSON Schema 參數，用於在右側測試模型能否準確發起呼叫（僅驗證呼叫參數，不會實際請求外部介面）。",
     "addFirstTool": "新增第一個工具",
     "addTool": "新增工具",
     "noDescription": "暫無描述",
@@ -274,7 +275,16 @@ const messages = {
     },
     "title": "資料管理",
     "backupReminder": {
-      "tooltip": "已超過 10 天未匯出資料，建議匯出一份本機副本"
+      "tooltip": "長期資產自上次備份後有更新，建議備份",
+      "bannerCloud": "距上次雲端備份已過去 {days} 天，收藏夾、自訂範本或模型連線已有更新，建議備份一份最新副本。",
+      "bannerLocal": "距上次本機匯出已過去 {days} 天，收藏夾、自訂範本或模型連線已有更新，建議備份一份最新副本。",
+      "bannerGeneric": "距上次備份已過去 {days} 天，收藏夾、自訂範本或模型連線已有更新，建議備份一份最新副本。",
+      "lastBackupLabel": "上次備份：{date}",
+      "lastBackupWithKind": "上次備份：{date}（{kind}）",
+      "neverBackedUp": "尚未記錄備份",
+      "kindCloud": "雲端",
+      "kindLocal": "本機",
+      "toggleLabel": "變更後 30 天提醒"
     },
     "export": {
       "title": "匯出資料",

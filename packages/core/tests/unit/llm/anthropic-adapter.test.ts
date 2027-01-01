@@ -93,9 +93,9 @@ describe('AnthropicAdapter', () => {
       expect(claude4).toBeDefined();
       expect(claude4?.providerId).toBe('anthropic');
       expect(models.map(model => model.id)).toEqual([
-        'claude-sonnet-5',
-        'claude-opus-5',
-        'claude-haiku-4-5-20251001'
+        'claude-sonnet-5-5',
+        'claude-opus-5-5',
+        'claude-haiku-5-5'
       ]);
     });
   });
@@ -145,7 +145,7 @@ describe('AnthropicAdapter', () => {
     it('should use adaptive thinking and effort for Claude 5', async () => {
       const mockCreate = vi.fn().mockResolvedValue({
         content: [{ type: 'text', text: 'ok' }],
-        model: 'claude-sonnet-5',
+        model: 'claude-sonnet-5-5',
         stop_reason: 'end_turn',
         usage: { input_tokens: 1, output_tokens: 1 }
       });
@@ -162,11 +162,81 @@ describe('AnthropicAdapter', () => {
       });
 
       expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
-        model: 'claude-sonnet-5',
+        model: 'claude-sonnet-5-5',
         thinking: { type: 'adaptive' },
         output_config: { effort: 'medium' }
       }));
       expect(mockCreate.mock.calls[0][0].temperature).toBeUndefined();
+    });
+
+    it.each([
+      'claude-sonnet-5-5',
+      'claude-opus-5-5',
+      'claude-haiku-5-5',
+      'claude-fable-5-2',
+      'claude-mythos-5-2',
+      'claude-sonnet-5',
+      'claude-opus-5',
+      'claude-opus-4-8',
+      'claude-opus-4-7'
+    ])('should send adaptive thinking without sampling params for %s', async (modelId) => {
+      const mockCreate = vi.fn().mockResolvedValue({
+        content: [{ type: 'text', text: 'ok' }],
+        model: modelId,
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 }
+      });
+      (Anthropic as any).prototype.messages = { create: mockCreate, stream: vi.fn() };
+
+      const modelMeta = adapter.buildDefaultModel(modelId);
+      expect(modelMeta.parameterDefinitions?.map(def => def.name)).toEqual(['max_tokens', 'effort']);
+
+      await adapter.sendMessage(mockMessages, {
+        ...mockConfig,
+        modelMeta,
+        paramOverrides: {
+          effort: 'low',
+          temperature: 0.2,
+          top_p: 0.9,
+          top_k: 5,
+          thinking_budget_tokens: 2048
+        }
+      });
+
+      const request = mockCreate.mock.calls[0][0];
+      expect(request.thinking).toEqual({ type: 'adaptive' });
+      expect(request.output_config).toEqual({ effort: 'low' });
+      expect(request.temperature).toBeUndefined();
+      expect(request.top_p).toBeUndefined();
+      expect(request.top_k).toBeUndefined();
+    });
+
+    it.each([
+      'claude-haiku-4-5-20251001',
+      'claude-opus-4-6',
+      'claude-sonnet-4-5'
+    ])('should keep budget thinking and sampling params for %s', async (modelId) => {
+      const mockCreate = vi.fn().mockResolvedValue({
+        content: [{ type: 'text', text: 'ok' }],
+        model: modelId,
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 }
+      });
+      (Anthropic as any).prototype.messages = { create: mockCreate, stream: vi.fn() };
+
+      await adapter.sendMessage(mockMessages, {
+        ...mockConfig,
+        modelMeta: adapter.buildDefaultModel(modelId),
+        paramOverrides: {
+          temperature: 0.2,
+          thinking_budget_tokens: 2048
+        }
+      });
+
+      const request = mockCreate.mock.calls[0][0];
+      expect(request.thinking).toEqual({ type: 'enabled', budget_tokens: 2048 });
+      expect(request.temperature).toBe(0.2);
+      expect(request.output_config).toBeUndefined();
     });
 
     it('should return response content from Anthropic API', async () => {
@@ -196,8 +266,46 @@ describe('AnthropicAdapter', () => {
       expect(response.metadata).toEqual({
         model: 'claude-sonnet-4-5',
         finishReason: 'end_turn',
-        tokens: 62
+        tokens: 62,
+        usage: { inputTokens: 12, outputTokens: 50, cachedInputTokens: null, totalTokens: 62 }
       });
+    });
+
+    it('includes cache creation and cache reads in the input and legacy total', async () => {
+      (Anthropic as any).prototype.messages = {
+        create: vi.fn().mockResolvedValue({
+          content: [{ type: 'text', text: 'Image description' }],
+          model: 'claude-sonnet-4-5',
+          usage: {
+            input_tokens: 2,
+            output_tokens: 5,
+            cache_creation_input_tokens: 10,
+            cache_read_input_tokens: 20
+          }
+        })
+      };
+
+      const response = await adapter.sendImageUnderstanding({
+        userPrompt: 'describe this image',
+        images: [{ b64: 'ZmFrZQ==', mimeType: 'image/png' }]
+      }, mockConfig);
+
+      expect(response.metadata?.tokens).toBe(37);
+      expect(response.metadata?.usage).toEqual({
+        inputTokens: 32, outputTokens: 5, cachedInputTokens: 20, totalTokens: 37
+      });
+    });
+
+    it('omits normalized usage when the message has no usage', async () => {
+      (Anthropic as any).prototype.messages = {
+        create: vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] })
+      };
+
+      const response = await adapter.sendMessage(mockMessages, mockConfig);
+
+      expect(response.content).toBe('ok');
+      expect(response.metadata?.tokens).toBeUndefined();
+      expect(response.metadata).not.toHaveProperty('usage');
     });
 
     it('should throw descriptive error when HTTP request fails', async () => {
@@ -231,20 +339,20 @@ describe('AnthropicAdapter', () => {
         }
       };
 
-      // Mock Anthropic SDK's stream
+      // Mock Anthropic SDK's stream using deterministic microtask ordering
+      const handlers: Record<string, ((...args: any[]) => void)[]> = {};
       const mockStream = {
         on: vi.fn((event: string, callback: any) => {
-          if (event === 'text') {
-            // Simulate streaming text content in chunks
-            setTimeout(() => callback('Hello world. '), 10);
-            setTimeout(() => callback('This is Claude.'), 20);
-          } else if (event === 'message') {
-            // Emit final message event
-            setTimeout(() => callback(finalMessage), 30);
-          }
+          (handlers[event] ||= []).push(callback);
           return mockStream;
         }),
-        finalMessage: vi.fn(() => new Promise(resolve => setTimeout(() => resolve(finalMessage), 40)))
+        finalMessage: vi.fn(async () => {
+          await Promise.resolve();
+          handlers.text?.forEach(cb => cb('Hello world. '));
+          handlers.text?.forEach(cb => cb('This is Claude.'));
+          handlers.message?.forEach(cb => cb(finalMessage));
+          return finalMessage;
+        })
       };
 
       const mockStreamFn = vi.fn().mockResolvedValue(mockStream);
@@ -261,9 +369,6 @@ describe('AnthropicAdapter', () => {
 
       await adapter.sendMessageStream(mockMessages, mockConfig, callbacks);
 
-      // Wait a bit for async callbacks to complete
-      await new Promise(resolve => setTimeout(resolve, 50));
-
       expect(mockStreamFn).toHaveBeenCalledTimes(1);
       expect(callbacks.onToken).toHaveBeenCalled();
       expect(callbacks.onComplete).toHaveBeenCalledWith({
@@ -272,7 +377,8 @@ describe('AnthropicAdapter', () => {
         metadata: {
           model: 'claude-sonnet-4-5',
           finishReason: 'end_turn',
-          tokens: 30
+          tokens: 30,
+          usage: { inputTokens: 10, outputTokens: 20, cachedInputTokens: null, totalTokens: 30 }
         }
       });
       expect(callbacks.onError).not.toHaveBeenCalled();
@@ -293,19 +399,20 @@ describe('AnthropicAdapter', () => {
         }
       };
 
+      const handlers: Record<string, ((...args: any[]) => void)[]> = {};
       const mockStream = {
         on: vi.fn((event: string, callback: any) => {
-          if (event === 'thinking') {
-            setTimeout(() => callback('先观察参考图。'), 5);
-          } else if (event === 'text') {
-            setTimeout(() => callback('视觉'), 10);
-            setTimeout(() => callback('分析结果'), 20);
-          } else if (event === 'message') {
-            setTimeout(() => callback(finalMessage), 30);
-          }
+          (handlers[event] ||= []).push(callback);
           return mockStream;
         }),
-        finalMessage: vi.fn(() => new Promise(resolve => setTimeout(() => resolve(finalMessage), 40)))
+        finalMessage: vi.fn(async () => {
+          await Promise.resolve();
+          handlers.thinking?.forEach(cb => cb('先观察参考图。'));
+          handlers.text?.forEach(cb => cb('视觉'));
+          handlers.text?.forEach(cb => cb('分析结果'));
+          handlers.message?.forEach(cb => cb(finalMessage));
+          return finalMessage;
+        })
       };
 
       const mockStreamFn = vi.fn().mockResolvedValue(mockStream);
@@ -335,8 +442,6 @@ describe('AnthropicAdapter', () => {
         mockConfig,
         callbacks
       );
-
-      await new Promise(resolve => setTimeout(resolve, 50));
 
       expect(mockStreamFn).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -372,7 +477,8 @@ describe('AnthropicAdapter', () => {
         metadata: {
           model: 'claude-sonnet-4-5',
           finishReason: 'end_turn',
-          tokens: 54
+          tokens: 54,
+          usage: { inputTokens: 18, outputTokens: 36, cachedInputTokens: null, totalTokens: 54 }
         }
       });
       expect(callbacks.onError).not.toHaveBeenCalled();

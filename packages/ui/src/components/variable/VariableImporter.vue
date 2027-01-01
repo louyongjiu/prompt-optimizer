@@ -5,7 +5,7 @@
     :title="t('variables.importer.title')"
     size="large"
     :segmented="{ content: true }"
-    :style="modalStyle"
+    class="variable-importer-modal"
     @after-leave="onAfterLeave"
     @close="cancel"
     :mask-closable="!isCompact || !isBusy"
@@ -27,15 +27,15 @@
             drag
           >
             <NUploadDragger>
-              <div :style="{ textAlign: 'center', padding: isCompact ? '12px' : '24px' }">
-                <NIcon :size="isCompact ? 32 : 48" style="display:block; margin: 0 auto 12px;">
+              <div class="import-drop-area" :class="{ 'import-drop-area--compact': isCompact }">
+                <NIcon :size="isCompact ? 32 : 48" class="import-drop-icon">
                   <UiUpload />
                 </NIcon>
                 <NText>
                   {{ t('variables.importer.dropFile') }}
                 </NText>
                 <div>
-                  <NText depth="3">
+                  <NText depth="3" class="import-help">
                     {{ t('variables.importer.orClickToSelect') }}
                   </NText>
                 </div>
@@ -76,10 +76,10 @@
               type="textarea"
               :placeholder="getTextInputPlaceholder()"
               :autosize="isCompact ? { minRows: 5, maxRows: 10 } : { minRows: 10, maxRows: 15 }"
-              :input-props="{ style: 'font-family: Monaco, Consolas, monospace; font-size: 13px;' }"
+              class="import-text-input"
             />
             <template #feedback>
-              <NText depth="3" style="font-size: 12px;">
+              <NText depth="3" class="import-help">
                 {{ getTextInputHelp() }}
               </NText>
             </template>
@@ -99,16 +99,16 @@
     </NAlert>
 
     <!-- 预览区域 -->
-    <div v-if="hasPreviewData">
-      <NCard size="small">
+    <div v-if="hasPreviewData" class="import-preview-section">
+      <NCard size="small" class="ui-subtle-surface">
         <template #header>
-          <NText strong>
+          <NText strong class="ui-panel-title">
             {{ t('variables.importer.previewTitle', { count: Object.keys(previewVariables).length }) }}
           </NText>
         </template>
-        <NScrollbar style="max-height: 240px;">
-          <NList hoverable>
-            <NListItem v-for="[name, value] in Object.entries(previewVariables)" :key="name">
+        <NScrollbar class="import-preview-scroll">
+          <NList hoverable :show-divider="false">
+            <NListItem v-for="[name, value] in Object.entries(previewVariables)" :key="name" class="import-preview-row">
               <NSpace size="small">
                 <NText code>{{ formatVariableName(name) }}</NText>
                 <NText depth="2">{{ truncateValue(value) }}</NText>
@@ -119,7 +119,7 @@
       </NCard>
     </div>
 
-    <NAlert v-if="isCompact && saveError" type="error">{{ saveError }}</NAlert>
+    <NAlert v-if="saveError" type="error">{{ saveError }}</NAlert>
 
     <!-- 错误信息 -->
     <NAlert v-if="error" type="error" size="small">
@@ -132,7 +132,7 @@
     </NAlert>
 
     <template #footer>
-      <NSpace justify="end">
+      <div class="import-actions">
         <NButton @click="cancel" :disabled="isBusy">
           {{ t('common.cancel') }}
         </NButton>
@@ -144,7 +144,7 @@
         >
           {{ t('variables.importer.import') }}
         </NButton>
-      </NSpace>
+      </div>
     </template>
   </NModal>
 </template>
@@ -164,6 +164,7 @@ import {
 
 import { useWorkspaceLayout } from '../../composables/ui/useWorkspaceLayout'
 import { useConfirmDialog } from '../../composables/ui/useConfirmDialog'
+import { isValidVariableName, PREDEFINED_VARIABLES } from '../../types/variable'
 
 const { t } = useI18n()
 const { isCompact } = useWorkspaceLayout()
@@ -186,7 +187,6 @@ const localVisible = computed({
   }
 })
 
-const modalStyle = { width: '600px', maxWidth: '90vw' }
 
 // 状态管理
 const loading = ref(false)
@@ -253,15 +253,67 @@ const parseVariables = (data: unknown, format: 'csv' | 'txt' = 'csv'): Record<st
   throw new Error(t('variables.importer.errors.unsupportedFormat'))
 }
 
+// Quoted cells may contain commas, line breaks and doubled quotes, as in the CSV export.
+const parseCsvRows = (content: string): string[][] => {
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let inQuotes = false
+  let quotedLength: number | null = null
+
+  const endCell = () => {
+    row.push(quotedLength === null
+      ? cell.trim()
+      : cell.slice(0, quotedLength) + cell.slice(quotedLength).trimEnd())
+    cell = ''
+    quotedLength = null
+  }
+
+  for (let i = 0; i < content.length; i++) {
+    const char = content[i]
+    if (inQuotes) {
+      if (char !== '"') {
+        cell += char
+      } else if (content[i + 1] === '"') {
+        cell += '"'
+        i++
+      } else {
+        inQuotes = false
+        quotedLength = cell.length
+      }
+    } else if (char === '"' && quotedLength === null && !cell.trim()) {
+      cell = ''
+      inQuotes = true
+    } else if (char === ',') {
+      endCell()
+    } else if (char === '\n') {
+      endCell()
+      rows.push(row)
+      row = []
+    } else {
+      cell += char
+    }
+  }
+
+  // An unclosed quote would swallow the rows after it.
+  if (inQuotes) {
+    throw new Error(t('variables.importer.errors.parseError'))
+  }
+
+  endCell()
+  rows.push(row)
+  return rows
+}
+
 const parseCsvVariables = (content: string): Record<string, string> => {
-  const lines = content.trim().split('\n')
-  if (lines.length < 2) {
+  const rows = parseCsvRows(content.trim())
+  if (rows.length < 2) {
     throw new Error(t('variables.importer.errors.csvMinRows'))
   }
   
-  const headers = lines[0].split(',').map(h => h.trim().replace(/"/g, ''))
-  const nameIndex = headers.findIndex(h => ['name', 'key', 'variable'].includes(h.toLowerCase()))
-  const valueIndex = headers.findIndex(h => ['value', 'val'].includes(h.toLowerCase()))
+  const headers = rows[0].map(h => h.trim().toLowerCase())
+  const nameIndex = headers.findIndex(h => ['name', 'key', 'variable'].includes(h))
+  const valueIndex = headers.findIndex(h => ['value', 'val'].includes(h))
   
   if (nameIndex === -1 || valueIndex === -1) {
     throw new Error(t('variables.importer.errors.csvRequiredColumns'))
@@ -269,14 +321,13 @@ const parseCsvVariables = (content: string): Record<string, string> => {
   
   const variables: Record<string, string> = {}
   
-  for (let i = 1; i < lines.length; i++) {
-    const cells = lines[i].split(',').map(c => c.trim().replace(/"/g, ''))
+  for (const cells of rows.slice(1)) {
     if (cells.length > Math.max(nameIndex, valueIndex)) {
-      const name = cells[nameIndex]
+      const name = cells[nameIndex].trim()
       const value = cells[valueIndex]
       if (name && value !== undefined) {
         // 验证变量名格式
-        if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) {
+        if (!isValidVariableName(name)) {
           throw new Error(t('variables.importer.errors.invalidVariableName', { name }))
         }
         variables[name] = value
@@ -295,18 +346,18 @@ const parseTxtVariables = (content: string): Record<string, string> => {
     const trimmedLine = line.trim()
     if (!trimmedLine || trimmedLine.startsWith('#')) continue
     
-    const separatorIndex = Math.max(
+    const separatorIndex = [
       trimmedLine.indexOf('='),
       trimmedLine.indexOf(':'),
-      trimmedLine.indexOf('\t')
-    )
+      trimmedLine.indexOf('\t'),
+    ].reduce((earliest, idx) => (idx > 0 && (earliest === -1 || idx < earliest) ? idx : earliest), -1)
     
     if (separatorIndex > 0) {
       const name = trimmedLine.substring(0, separatorIndex).trim()
       const value = trimmedLine.substring(separatorIndex + 1).trim()
-      if (name && value) {
+      if (name) {
         // 验证变量名格式
-        if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) {
+        if (!isValidVariableName(name)) {
           throw new Error(t('variables.importer.errors.invalidVariableName', { name }))
         }
         variables[name] = value
@@ -327,6 +378,11 @@ const handleBeforeUpload = (data: { file: UploadFileInfo }) => {
 }
 
 const handleFile = (file: File) => {
+  // Invalidate the previous preview even if the new file fails validation.
+  selectedFile.value = null
+  previewVariables.value = {}
+  importText.value = ''
+
   const fileExtension = file.name.split('.').pop()?.toLowerCase()
   const supportedTypes = ['csv', 'txt']
   
@@ -345,6 +401,8 @@ const handleFile = (file: File) => {
   
   const reader = new FileReader()
   reader.onload = (e) => {
+    // Selecting another file or switching tabs makes this read obsolete.
+    if (selectedFile.value !== file) return
     const content = e.target?.result as string
     importText.value = content
     
@@ -365,6 +423,7 @@ const handleFile = (file: File) => {
     }
   }
   reader.onerror = () => {
+    if (selectedFile.value !== file) return
     error.value = t('variables.importer.errors.fileReadError')
     selectedFile.value = null
     previewVariables.value = {}
@@ -418,7 +477,7 @@ const importVariables = () => {
     }
     
     // 过滤掉预定义变量
-    const predefinedNames = ['originalPrompt', 'lastOptimizedPrompt', 'iterateInput', 'currentPrompt', 'userQuestion', 'conversationContext', 'toolsContext']
+    const predefinedNames: readonly string[] = PREDEFINED_VARIABLES
     const filteredVariables: Record<string, string> = {}
     
     for (const [name, value] of Object.entries(variables)) {
@@ -473,6 +532,61 @@ watch([importText, textFormat], () => {
 </script>
 
 <style scoped>
+:global(.n-card.variable-importer-modal) {
+  width: min(600px, 90vw);
+}
+
+.import-drop-area {
+  padding: var(--ui-space-6);
+  text-align: center;
+}
+
+.import-drop-area--compact {
+  padding: var(--ui-space-3);
+}
+
+.import-drop-icon {
+  display: block;
+  margin: 0 auto var(--ui-space-3);
+  color: var(--ui-accent);
+}
+
+.import-help {
+  color: var(--ui-text-3);
+  font-size: var(--ui-text-xs);
+}
+
+.import-text-input :deep(textarea) {
+  font-family: var(--ui-font-mono);
+  font-size: var(--ui-text-sm);
+}
+
+.import-preview-section :deep(.import-preview-scroll) {
+  max-height: 240px;
+}
+
+.import-preview-row {
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface);
+}
+
+.import-preview-row + .import-preview-row {
+  margin-top: var(--ui-space-1);
+}
+
+.import-preview-row:hover {
+  border-color: var(--ui-border-strong);
+}
+
+.import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--ui-space-2);
+}
+
 :global(.workspace-compact .mobile-variable-importer .n-form-item-feedback-wrapper) {
   min-height: 0;
 }

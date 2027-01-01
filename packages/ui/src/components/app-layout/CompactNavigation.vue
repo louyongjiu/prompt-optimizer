@@ -19,7 +19,7 @@
       <button v-for="item in entries" :key="item.action" type="button" class="compact-function-tile"
         :data-testid="`compact-menu-${item.action}`" @click="open(item.action)">
         <span aria-hidden="true" style="font-size: 20px; line-height: 1">{{ item.icon }}</span><span>{{ t(item.label) }}</span>
-        <NBadge v-if="item.action === 'data' && backupReminderDue" dot />
+        <NBadge v-if="item.action === 'data' && backupReminderDue" :show="true" dot type="warning" />
       </button>
     </div>
     <div class="compact-menu-preferences">
@@ -69,10 +69,11 @@ const { t } = useI18n()
 const menu = ref(false)
 const modes = ref(false)
 const modeGroups = [
+  { id: 'video', label: 'nav.videoMode', items: [{ path: '/video/create', label: 'video.title' }] },
   { id: 'arena', label: 'arena.title', items: [{ path: '/arena', label: 'arena.title' }] },
   { id: 'basic', label: 'nav.basicMode', items: [
-    { path: '/basic/system', label: 'workspace.systemMode' },
     { path: '/basic/user', label: 'workspace.userMode' },
+    { path: '/basic/system', label: 'workspace.systemMode' },
   ] },
   { id: 'pro', label: 'nav.contextMode', items: [
     { path: '/pro/variable', label: 'contextMode.optimizationMode.variable' },
@@ -86,6 +87,7 @@ const modeGroups = [
 ]
 const labels: Record<string, string> = {
   '/arena': 'arena.title',
+  '/video/create': 'nav.videoMode',
   '/basic/system': 'promptOptimizer.systemPrompt',
   '/basic/user': 'promptOptimizer.userPrompt',
   '/pro/multi': 'contextMode.optimizationMode.message',

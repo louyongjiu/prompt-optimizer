@@ -1,16 +1,19 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { AbstractTextProviderAdapter } from './abstract-adapter'
-import { APIError } from '../errors'
+import { APIError, RequestConfigError } from '../errors'
 import { isLocalServiceAddress } from '../local-service-models'
+import { normalizeAnthropicUsage } from '../usage'
 import type {
   TextProvider,
   TextModel,
   TextModelConfig,
   Message,
   ImageUnderstandingRequest,
+  VideoUnderstandingRequest,
   LLMResponse,
   StreamHandlers,
   ParameterDefinition,
+  ToolCall,
   ToolDefinition
 } from '../types'
 
@@ -66,43 +69,43 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
 
     return [
       {
-        id: 'claude-sonnet-5',
-        name: 'Claude Sonnet 5',
-        description: 'Balanced Claude 5 model for coding, agents, and general-purpose work',
+        id: 'claude-sonnet-5-5',
+        name: 'Claude Sonnet 5.5',
+        description: 'Balanced Claude model for everyday coding, agents, and general-purpose work',
         providerId,
         capabilities: {
           supportsTools: true,
           supportsReasoning: true,
           maxContextLength: 1000000
         },
-        parameterDefinitions: this.getParameterDefinitions('claude-sonnet-5'),
-        defaultParameterValues: this.getDefaultParameterValues('claude-sonnet-5')
+        parameterDefinitions: this.getParameterDefinitions('claude-sonnet-5-5'),
+        defaultParameterValues: this.getDefaultParameterValues('claude-sonnet-5-5')
       },
       {
-        id: 'claude-opus-5',
-        name: 'Claude Opus 5',
-        description: 'Most capable Claude model for complex reasoning and agentic tasks',
+        id: 'claude-opus-5-5',
+        name: 'Claude Opus 5.5',
+        description: 'Capable Claude model for complex reasoning and agentic tasks',
         providerId,
         capabilities: {
           supportsTools: true,
           supportsReasoning: true,
           maxContextLength: 1000000
         },
-        parameterDefinitions: this.getParameterDefinitions('claude-opus-5'),
-        defaultParameterValues: this.getDefaultParameterValues('claude-opus-5')
+        parameterDefinitions: this.getParameterDefinitions('claude-opus-5-5'),
+        defaultParameterValues: this.getDefaultParameterValues('claude-opus-5-5')
       },
       {
-        id: 'claude-haiku-4-5-20251001',
-        name: 'Claude Haiku 4.5',
+        id: 'claude-haiku-5-5',
+        name: 'Claude Haiku 5.5',
         description: 'Fast, efficient Claude model for high-throughput workloads',
         providerId,
         capabilities: {
           supportsTools: true,
           supportsReasoning: true,
-          maxContextLength: 200000
+          maxContextLength: 1000000
         },
-        parameterDefinitions: this.getParameterDefinitions('claude-haiku-4-5-20251001'),
-        defaultParameterValues: this.getDefaultParameterValues('claude-haiku-4-5-20251001')
+        parameterDefinitions: this.getParameterDefinitions('claude-haiku-5-5'),
+        defaultParameterValues: this.getDefaultParameterValues('claude-haiku-5-5')
       }
     ]
   }
@@ -222,7 +225,7 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
         name: 'effort',
         labelKey: 'params.reasoning_effort.label',
         descriptionKey: 'params.reasoning_effort.description',
-        description: 'Adaptive reasoning effort for Claude 5.',
+        description: 'Adaptive reasoning effort for Claude models with adaptive thinking.',
         type: 'string' as const,
         defaultValue: 'high',
         default: 'high',
@@ -257,8 +260,12 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
     }
   }
 
+  /**
+   * 仅支持 adaptive thinking + effort 的模型：拒绝 budget_tokens 与采样参数（temperature/top_p/top_k）
+   * Claude 5 全系（Opus/Sonnet/Haiku/Fable/Mythos）以及 Opus 4.7/4.8
+   */
   private isAdaptiveThinkingModel(modelId: string): boolean {
-    return /^claude-(?:sonnet|opus)-5(?:-|$)/.test(modelId)
+    return /^claude-(?:(?:opus|sonnet|haiku|fable|mythos)-5|opus-4-[78])(?:-|$)/.test(modelId)
   }
 
   private applyThinkingConfig(
@@ -344,11 +351,7 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
       return {
         content: this.extractContent(response),
         reasoning,
-        metadata: {
-          model: response.model,
-          finishReason: response.stop_reason || undefined,
-          tokens: response.usage ? (response.usage.input_tokens || 0) + (response.usage.output_tokens || 0) : undefined
-        }
+        metadata: this.buildResponseMetadata(response)
       }
     } catch (error) {
       throw this.handleError(error)
@@ -359,12 +362,33 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
     request: ImageUnderstandingRequest,
     config: TextModelConfig
   ): Promise<LLMResponse> {
+    const content = [
+      { type: 'text', text: request.userPrompt },
+      ...request.images.map(image => ({
+        type: 'image',
+        source: { type: 'base64', media_type: image.mimeType || 'image/png', data: image.b64 }
+      }))
+    ]
+    return this.sendMediaMessage(content, config, request.systemPrompt, request.paramOverrides)
+  }
+
+  async sendVideoUnderstanding({ prompt, video }: VideoUnderstandingRequest, config: TextModelConfig): Promise<LLMResponse> {
+    const source = video.kind === 'url'
+      ? { type: 'url', url: video.url }
+      : { type: 'base64', media_type: video.mimeType, data: video.data }
+    return this.sendMediaMessage([{ type: 'document', source }, { type: 'text', text: prompt }], config, undefined, undefined, { maxRetries: 0 })
+  }
+
+  private async sendMediaMessage(
+    content: unknown[], config: TextModelConfig, systemPrompt?: string,
+    paramOverrides?: Record<string, unknown>, options?: { maxRetries: number }
+  ): Promise<LLMResponse> {
     const client = this.createClient(config)
 
     try {
       const mergedParams = {
         ...(config.paramOverrides || {}),
-        ...(request.paramOverrides || {})
+        ...(paramOverrides || {})
       } as Record<string, unknown>
 
       const {
@@ -380,25 +404,7 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
 
       const requestParams: any = {
         model: config.modelMeta.id,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: request.userPrompt
-              },
-              ...request.images.map((image) => ({
-                type: 'image',
-                source: {
-                  type: 'base64',
-                  media_type: image.mimeType || 'image/png',
-                  data: image.b64
-                }
-              }))
-            ]
-          }
-        ],
+        messages: [{ role: 'user', content }],
         max_tokens: max_tokens ?? DEFAULT_MAX_TOKENS
       }
 
@@ -411,23 +417,19 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
       if (!this.isAdaptiveThinkingModel(config.modelMeta.id) && top_k !== undefined) {
         requestParams.top_k = top_k
       }
-      if (request.systemPrompt?.trim()) {
-        requestParams.system = request.systemPrompt
+      if (systemPrompt?.trim()) {
+        requestParams.system = systemPrompt
       }
       Object.assign(requestParams, otherParams)
       this.applyThinkingConfig(requestParams, config.modelMeta.id, thinking_budget_tokens, effort)
 
-      const response = await client.messages.create(requestParams)
+      const response = await client.messages.create(requestParams, options)
       const reasoning = this.extractThinking(response)
 
       return {
         content: this.extractContent(response),
         reasoning,
-        metadata: {
-          model: response.model,
-          finishReason: response.stop_reason || undefined,
-          tokens: response.usage ? (response.usage.input_tokens || 0) + (response.usage.output_tokens || 0) : undefined
-        }
+        metadata: this.buildResponseMetadata(response)
       }
     } catch (error) {
       throw this.handleError(error)
@@ -518,18 +520,13 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
       })
 
       const message = await stream.finalMessage()
+      this.flushThinkTagBuffer(callbacks, thinkState)
 
-        await callbacks.onComplete({
-          content: this.extractContent(message),
-          reasoning: accumulatedReasoning || undefined,
-          metadata: {
-            model: message.model,
-            finishReason: message.stop_reason || undefined,
-            tokens: message.usage
-              ? (message.usage.input_tokens || 0) + (message.usage.output_tokens || 0)
-              : undefined
-          }
-        })
+      await callbacks.onComplete({
+        content: this.extractContent(message),
+        reasoning: accumulatedReasoning || undefined,
+        metadata: this.buildResponseMetadata(message)
+      })
 
     } catch (error) {
       callbacks.onError(this.handleError(error))
@@ -613,17 +610,14 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
 
       // 等待流完成
       const message = await stream.finalMessage()
+      this.flushThinkTagBuffer(callbacks, thinkState)
 
-        const response: LLMResponse = {
-          content: this.extractContent(message),
-          reasoning: accumulatedReasoning || undefined,
-          metadata: {
-            model: message.model,
-            finishReason: message.stop_reason || undefined,
-            tokens: message.usage ? (message.usage.input_tokens || 0) + (message.usage.output_tokens || 0) : undefined
-          }
-        }
-        await callbacks.onComplete(response)
+      const response: LLMResponse = {
+        content: this.extractContent(message),
+        reasoning: accumulatedReasoning || undefined,
+        metadata: this.buildResponseMetadata(message)
+      }
+      await callbacks.onComplete(response)
 
     } catch (error) {
       callbacks.onError(this.handleError(error))
@@ -688,78 +682,38 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
         ? await client.messages.stream(requestParams, { signal: callbacks.signal })
         : await client.messages.stream(requestParams)
 
-      let accumulatedContent = ''
+      const toolCalls: ToolCall[] = []
       let accumulatedReasoning = ''
-      const toolCalls: any[] = []
-      let currentToolCallIndex = -1
-
-      // 监听原生 thinking 事件（Extended Thinking）
-      ;(stream as any).on('thinking', (thinkingDelta: string) => {
-        accumulatedReasoning += thinkingDelta
-        if (callbacks.onReasoningToken) {
-          callbacks.onReasoningToken(thinkingDelta)
+      stream.on('thinking', delta => {
+        accumulatedReasoning += delta
+        callbacks.onReasoningToken?.(delta)
+      })
+      stream.on('text', text => {
+        this.processStreamContentWithThinkTags(text, callbacks, thinkState)
+      })
+      // The SDK emits contentBlock once it has assembled the full input, including empty objects.
+      stream.on('contentBlock', block => {
+        if (block.type !== 'tool_use') return
+        const call: ToolCall = {
+          id: block.id,
+          type: 'function',
+          function: { name: block.name, arguments: JSON.stringify(block.input) }
         }
+        toolCalls.push(call)
+        callbacks.onToolCall?.(call)
       })
 
-      // 监听内容块开始事件
-      ;(stream as any).on('contentBlockStart', (event: any) => {
-        if (event.contentBlock?.type === 'tool_use') {
-          currentToolCallIndex++
-          toolCalls.push({
-            id: event.contentBlock.id,
-            type: 'function' as const,
-            function: {
-              name: event.contentBlock.name,
-              arguments: ''
-            }
-          })
-        }
-      })
 
-      // 监听内容块增量事件
-      ;(stream as any).on('contentBlockDelta', (event: any) => {
-        if (event.delta?.type === 'text_delta') {
-          // 处理文本内容
-          const text = event.delta.text || ''
-          accumulatedContent += text
-          this.processStreamContentWithThinkTags(text, callbacks, thinkState)
-        } else if (event.delta?.type === 'input_json_delta') {
-          // 处理工具调用参数增量
-          if (currentToolCallIndex >= 0 && toolCalls[currentToolCallIndex]) {
-            toolCalls[currentToolCallIndex].function.arguments += event.delta.partial_json || ''
-
-            // 尝试解析完整的 JSON，如果成功则触发回调
-            try {
-              JSON.parse(toolCalls[currentToolCallIndex].function.arguments)
-              if (callbacks.onToolCall) {
-                callbacks.onToolCall(toolCalls[currentToolCallIndex])
-              }
-            } catch {
-              // JSON 还不完整，继续累积
-            }
-          }
-        }
-      })
-
-      // 监听最终消息
-      ;(stream as any).on('error', (error: any) => {
-        callbacks.onError(error)
-      })
-
-      // 等待流完成
       const message = await stream.finalMessage()
+      this.flushThinkTagBuffer(callbacks, thinkState)
 
-        const response: LLMResponse = {
-          content: accumulatedContent,
-          reasoning: accumulatedReasoning || undefined,
-          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-          metadata: {
-            model: message.model,
-            finishReason: message.stop_reason || undefined,
-            tokens: message.usage ? (message.usage.input_tokens || 0) + (message.usage.output_tokens || 0) : undefined
-          }
-        }
-        await callbacks.onComplete(response)
+      const response: LLMResponse = {
+        content: this.extractContent(message),
+        reasoning: accumulatedReasoning || undefined,
+        toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        metadata: this.buildResponseMetadata(message)
+      }
+      await callbacks.onComplete(response)
 
     } catch (error) {
       callbacks.onError(this.handleError(error))
@@ -803,13 +757,43 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
   /**
    * 转换消息格式
    */
-  private convertMessages(messages: Message[]) {
-    return messages
-      .filter(msg => msg.role !== 'system')
-      .map(msg => ({
-        role: msg.role as 'user' | 'assistant',
-        content: msg.content
-      }))
+  private convertMessages(messages: Message[]): Anthropic.MessageParam[] {
+    const converted: Anthropic.MessageParam[] = []
+    let results: Anthropic.ToolResultBlockParam[] | undefined
+    for (const msg of messages) {
+      if (msg.role === 'system') continue
+      if (msg.role === 'tool') {
+        if (!msg.tool_call_id) throw new RequestConfigError('Tool result requires a tool_call_id')
+        // Parallel calls are answered together in the next user turn.
+        if (!results) {
+          results = []
+          converted.push({ role: 'user', content: results })
+        }
+        results.push({ type: 'tool_result', tool_use_id: msg.tool_call_id, content: msg.content })
+        continue
+      }
+      results = undefined
+      if (msg.role === 'assistant' && msg.tool_calls?.length) {
+        const content: Anthropic.ContentBlockParam[] = []
+        if (msg.content) content.push({ type: 'text', text: msg.content })
+        for (const call of msg.tool_calls) {
+          let input: unknown
+          try {
+            input = JSON.parse(call.function.arguments)
+          } catch {
+            throw new RequestConfigError('Tool arguments must be valid JSON')
+          }
+          if (!input || typeof input !== 'object' || Array.isArray(input)) {
+            throw new RequestConfigError('Tool arguments must be a JSON object')
+          }
+          content.push({ type: 'tool_use', id: call.id, name: call.function.name, input })
+        }
+        converted.push({ role: 'assistant', content })
+      } else {
+        converted.push({ role: msg.role, content: msg.content })
+      }
+    }
+    return converted
   }
 
   /**
@@ -820,6 +804,21 @@ export class AnthropicAdapter extends AbstractTextProviderAdapter {
     return systemMessages.length > 0
       ? systemMessages.map(msg => msg.content).join('\n')
       : undefined
+  }
+
+  private buildResponseMetadata(message: Anthropic.Message): NonNullable<LLMResponse['metadata']> {
+    const usage = normalizeAnthropicUsage(message?.usage)
+    const tokens = usage?.totalTokens
+      ?? (usage && (usage.inputTokens !== null || usage.outputTokens !== null)
+        ? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
+        : undefined)
+
+    return {
+      model: message.model,
+      finishReason: message.stop_reason || undefined,
+      tokens,
+      ...(usage ? { usage } : {})
+    }
   }
 
   /**

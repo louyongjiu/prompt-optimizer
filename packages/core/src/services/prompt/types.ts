@@ -62,17 +62,18 @@ export interface ConversationMessage {
 export type OptimizationMode = "system" | "user";
 
 /**
- * 功能模式枚举（Basic / Pro / Image）
+ * 功能模式枚举（Basic / Pro / Image / Video）
  */
-export type FunctionMode = "basic" | "pro" | "image" | "arena";
+export type FunctionMode = "basic" | "pro" | "image" | "video" | "arena";
 
 /**
- * 子模式类型定义（三种功能模式独立）
+ * 子模式类型定义（功能模式独立）
  * 用于持久化各功能模式下的子模式选择
  */
 export type BasicSubMode = "system" | "user"; // 基础模式
 export type ProSubMode = "multi" | "variable"; // Pro 模式（多消息/变量）
 export type ImageSubMode = "text2image" | "image2image" | "multiimage"; // 图像模式
+export type VideoSubMode = "create"; // 视频模式（先只有创作）
 
 /**
  * 优化请求接口
@@ -104,7 +105,7 @@ export interface MessageOptimizationRequest {
   messages: ConversationMessage[];
   /** 模型Key */
   modelKey: string;
-  /** 优化模板ID（可选，默认使用 context-message-optimize） */
+  /** 优化模板ID（可选，默认使用当前模板语言的通用消息优化模板） */
   templateId?: string;
   /** 上下文模式（用于变量替换策略） */
   contextMode?: import("../context/types").ContextMode;
@@ -144,6 +145,7 @@ export interface IPromptService {
     modelKey: string,
     templateId?: string,
     contextData?: {
+      inputImages?: ImageInputRef[];
       messages?: ConversationMessage[];
       selectedMessageId?: string;
       variables?: Record<string, string>;

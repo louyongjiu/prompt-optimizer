@@ -162,7 +162,7 @@ const isValidGlobalSettings = (value: unknown): boolean => {
     (value.selectedThemeId === undefined || typeof value.selectedThemeId === 'string') &&
     (value.preferredLanguage === undefined || typeof value.preferredLanguage === 'string') &&
     (value.builtinTemplateLanguage === undefined || typeof value.builtinTemplateLanguage === 'string') &&
-    (functionMode === undefined || functionMode === 'basic' || functionMode === 'pro' || functionMode === 'image') &&
+    (functionMode === undefined || functionMode === 'basic' || functionMode === 'pro' || functionMode === 'image' || functionMode === 'video' || functionMode === 'arena') &&
     (basicSubMode === undefined || basicSubMode === 'system' || basicSubMode === 'user') &&
     (proSubMode === undefined || proSubMode === 'multi' || proSubMode === 'variable') &&
     (
@@ -282,7 +282,7 @@ const validateStructuredKey = async (
 }
 
 const sortFavoritesByUpdatedAtDesc = (favorites: FavoritePrompt[]): FavoritePrompt[] =>
-  [...favorites].sort((left, right) => right.updatedAt - left.updatedAt)
+  [...favorites].sort((left, right) => (right.updatedAt - left.updatedAt) || left.id.localeCompare(right.id))
 
 const trimFavoritesToBudget = (favorites: FavoritePrompt[]): FavoritePrompt[] => {
   const kept: FavoritePrompt[] = []
@@ -379,7 +379,9 @@ const collectSessionStorageKeys = async (storageProvider: StorageWithOptionalKey
   return Array.from(
     new Set([
       ...DEFAULT_SESSION_STORAGE_KEYS,
-      ...enumeratedKeys.filter((key) => key.startsWith('pref:session/v1/')),
+      ...enumeratedKeys.filter((key) =>
+        key.startsWith('pref:session/v1/') && key !== 'pref:session/v1/video-create',
+      ),
     ]),
   )
 }

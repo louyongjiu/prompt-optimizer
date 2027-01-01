@@ -1,12 +1,15 @@
 import { GoogleGenAI } from '@google/genai'
 import { AbstractTextProviderAdapter } from './abstract-adapter'
+import { normalizeGeminiUsage } from '../usage'
 import type {
   TextProvider,
   TextModel,
   TextModelConfig,
   Message,
   ImageUnderstandingRequest,
+  VideoUnderstandingRequest,
   LLMResponse,
+  LLMTokenUsage,
   StreamHandlers,
   ParameterDefinition,
   ToolDefinition,
@@ -33,9 +36,9 @@ interface ModelOverride {
  */
 const GEMINI_STATIC_MODELS: ModelOverride[] = [
   {
-    id: 'gemini-3.8-flash',
-    name: 'Gemini 3.8 Flash',
-    description: 'Latest Gemini Flash model for fast multimodal reasoning and agentic workloads',
+    id: 'gemini-4-hydrogen',
+    name: 'Gemini 4 Hydrogen',
+    description: 'Fast, cost-efficient Gemini 4 model for everyday multimodal, coding, and agentic workloads',
     capabilities: {
       supportsTools: true,
       supportsReasoning: true,
@@ -43,9 +46,9 @@ const GEMINI_STATIC_MODELS: ModelOverride[] = [
     }
   },
   {
-    id: 'gemini-3.5-flash-lite',
-    name: 'Gemini 3.5 Flash-Lite',
-    description: 'Efficient Gemini model for high-throughput, cost-sensitive workloads',
+    id: 'gemini-4-neon',
+    name: 'Gemini 4 Neon',
+    description: 'Balanced Gemini 4 model for high-performance reasoning, coding, and multimodal workflows',
     capabilities: {
       supportsTools: true,
       supportsReasoning: true,
@@ -53,9 +56,9 @@ const GEMINI_STATIC_MODELS: ModelOverride[] = [
     }
   },
   {
-    id: 'gemini-3.1-pro-preview',
-    name: 'Gemini 3.1 Pro Preview',
-    description: 'Advanced Gemini Pro preview model for complex reasoning and coding',
+    id: 'gemini-4-carbon',
+    name: 'Gemini 4 Carbon',
+    description: 'Flagship Gemini 4 frontier model for deep reasoning and complex long-horizon work',
     capabilities: {
       supportsTools: true,
       supportsReasoning: true,
@@ -291,11 +294,13 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
       }
     ]
 
-    if (this.isGemini3Model(modelId)) {
+    if (this.supportsThinkingLevel(modelId)) {
       const normalizedModelId = modelId.replace(/^models\//, '')
-      const allowedValues = normalizedModelId.startsWith('gemini-3.1-pro') || normalizedModelId.startsWith('gemini-3.8-')
-        ? ['low', 'medium', 'high']
-        : ['minimal', 'low', 'medium', 'high']
+      const allowedValues = this.isGemini4Model(modelId)
+        ? ['low', 'medium', 'high', 'xhigh']
+        : normalizedModelId.startsWith('gemini-3.1-pro') || normalizedModelId.startsWith('gemini-3.8-')
+          ? ['low', 'medium', 'high']
+          : ['minimal', 'low', 'medium', 'high']
       return [
         ...definitions.filter((definition) => {
           if (definition.name === 'thinkingBudget') return false
@@ -308,7 +313,7 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
           name: 'thinkingLevel',
           labelKey: 'params.reasoning_effort.label',
           descriptionKey: 'params.reasoning_effort.description',
-          description: 'Dynamic thinking level for Gemini 3 models.',
+          description: 'Dynamic thinking level for Gemini 3 and Gemini 4 models.',
           type: 'string',
           allowedValues
         }
@@ -410,11 +415,11 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
     if (thinkingBudget !== undefined || thinkingLevel !== undefined || includeThoughts !== undefined) {
       ;(config as any).thinkingConfig = {}
 
-      if (!this.isGemini3Model(modelId) && thinkingBudget !== undefined) {
+      if (!this.supportsThinkingLevel(modelId) && thinkingBudget !== undefined) {
         ;(config as any).thinkingConfig.thinkingBudget = thinkingBudget
       }
 
-      if (this.isGemini3Model(modelId) && thinkingLevel !== undefined) {
+      if (this.supportsThinkingLevel(modelId) && thinkingLevel !== undefined) {
         ;(config as any).thinkingConfig.thinkingLevel = thinkingLevel
       }
 
@@ -438,8 +443,13 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
     return normalizedModelId.startsWith('gemini-3.5-') || normalizedModelId.startsWith('gemini-3.6-') || normalizedModelId.startsWith('gemini-3.8-')
   }
 
-  private isGemini3Model(modelId: string): boolean {
-    return modelId.replace(/^models\//, '').startsWith('gemini-3')
+  private isGemini4Model(modelId: string): boolean {
+    return modelId.replace(/^models\//, '').startsWith('gemini-4')
+  }
+
+  private supportsThinkingLevel(modelId: string): boolean {
+    const normalized = modelId.replace(/^models\//, '')
+    return normalized.startsWith('gemini-3') || normalized.startsWith('gemini-4')
   }
 
   /**
@@ -568,6 +578,19 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
     }
   }
 
+  async sendVideoUnderstanding({ prompt, video }: VideoUnderstandingRequest, config: TextModelConfig): Promise<LLMResponse> {
+    const part = video.kind === 'url'
+      ? { fileData: { fileUri: video.url } }
+      : { inlineData: { mimeType: video.mimeType, data: video.data } }
+    const generationConfig = this.buildGenerationConfig(config.modelMeta.id, config.paramOverrides ?? {})
+    const response = await this.createClient(config).models.generateContent({
+      model: config.modelMeta.id,
+      contents: [{ role: 'user', parts: [part, { text: prompt }] }],
+      config: { ...generationConfig, httpOptions: { ...generationConfig.httpOptions, retryOptions: { attempts: 1 } } }
+    })
+    return this.extractResponsePayload(response, config.modelMeta.id)
+  }
+
   protected async doSendImageUnderstanding(
     request: ImageUnderstandingRequest,
     config: TextModelConfig
@@ -660,44 +683,7 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
         config: { ...generationConfig, abortSignal: callbacks.signal }
       })
 
-      let accumulatedContent = ''
-      let accumulatedReasoning = ''
-
-      for await (const chunk of responseStream) {
-        let emittedContentToken = false
-
-        if (chunk.candidates?.[0]?.content?.parts) {
-          for (const part of chunk.candidates[0].content.parts) {
-            const partText = (part as any).text
-            if (!partText) {
-              continue
-            }
-
-            if ((part as any).thought) {
-              accumulatedReasoning += partText
-              callbacks.onReasoningToken?.(partText)
-            } else {
-              emittedContentToken = true
-              accumulatedContent += partText
-              callbacks.onToken(partText)
-            }
-          }
-        }
-
-        const chunkText = (chunk as any).text
-        if (chunkText && !emittedContentToken) {
-          accumulatedContent += chunkText
-          callbacks.onToken(chunkText)
-        }
-      }
-
-      await callbacks.onComplete({
-        content: accumulatedContent,
-        reasoning: accumulatedReasoning || undefined,
-        metadata: {
-          model: config.modelMeta.id
-        }
-      })
+      await this.consumeContentStream(responseStream, config.modelMeta.id, callbacks)
     } catch (error) {
       console.error('[GeminiAdapter] Image understanding stream failed:', error)
       callbacks.onError(error instanceof Error ? error : new Error(String(error)))
@@ -705,18 +691,65 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
     }
   }
 
+  private async consumeContentStream(
+    responseStream: AsyncIterable<any>,
+    modelId: string,
+    callbacks: StreamHandlers
+  ): Promise<void> {
+    let accumulatedContent = ''
+    let accumulatedReasoning = ''
+    let usage: LLMTokenUsage | undefined
+
+    for await (const chunk of responseStream) {
+      usage = normalizeGeminiUsage(chunk?.usageMetadata) ?? usage
+      let emittedContentToken = false
+
+      if (chunk.candidates?.[0]?.content?.parts) {
+        for (const part of chunk.candidates[0].content.parts) {
+          const partText = (part as any).text
+          if (!partText) {
+            continue
+          }
+
+          if ((part as any).thought) {
+            accumulatedReasoning += partText
+            callbacks.onReasoningToken?.(partText)
+          } else {
+            emittedContentToken = true
+            accumulatedContent += partText
+            callbacks.onToken(partText)
+          }
+        }
+      }
+
+      const chunkText = (chunk as any).text
+      if (chunkText && !emittedContentToken) {
+        accumulatedContent += chunkText
+        callbacks.onToken(chunkText)
+      }
+    }
+
+    await callbacks.onComplete({
+      content: accumulatedContent,
+      reasoning: accumulatedReasoning || undefined,
+      metadata: {
+        model: modelId,
+        ...(usage ? { usage } : {})
+      }
+    })
+  }
+
   private extractResponsePayload(response: any, modelId: string): LLMResponse {
     let textContent = ''
     let reasoning: string | undefined
+    const usage = normalizeGeminiUsage(response?.usageMetadata)
+    const parts = response.candidates?.[0]?.content?.parts
 
-    // 优先使用新版 SDK 推荐的 response.text 属性
-    if ((response as any).text) {
-      textContent = (response as any).text
-    } else if (response.candidates?.[0]?.content?.parts) {
+    if (Array.isArray(parts)) {
       const contentParts: string[] = []
       const reasoningParts: string[] = []
 
-      for (const part of response.candidates[0].content.parts) {
+      for (const part of parts) {
         if ((part as any).text) {
           const text = (part as any).text
           if ((part as any).thought) {
@@ -731,7 +764,12 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
       if (reasoningParts.length > 0) {
         reasoning = reasoningParts.join('')
       }
-    } else if (response.candidates?.[0]?.content) {
+    }
+
+    // 优先使用新版 SDK 推荐的 response.text 属性
+    if ((response as any).text) {
+      textContent = (response as any).text
+    } else if (!textContent && response.candidates?.[0]?.content) {
       const content = response.candidates[0].content
       if (typeof content === 'string') {
         textContent = content
@@ -745,7 +783,8 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
       reasoning,
       metadata: {
         model: modelId,
-        finishReason: response.candidates?.[0]?.finishReason
+        finishReason: response.candidates?.[0]?.finishReason,
+        ...(usage ? { usage } : {})
       }
     }
   }
@@ -805,59 +844,25 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
         config: { ...generationConfig, abortSignal: callbacks.signal }
       })
 
-      let accumulatedContent = ''
-      let accumulatedReasoning = ''
-
-      // 遍历流式响应
-      for await (const chunk of responseStream) {
-        let emittedContentToken = false
-
-        // 从 parts 中提取文本内容
-        if (chunk.candidates?.[0]?.content?.parts) {
-          for (const part of chunk.candidates[0].content.parts) {
-            const partText = (part as any).text
-            if (!partText) {
-              continue
-            }
-
-            if ((part as any).thought) {
-              // 这是思考内容
-              accumulatedReasoning += partText
-              if (callbacks.onReasoningToken) {
-                callbacks.onReasoningToken(partText)
-              }
-            } else {
-              // 这是普通内容
-              emittedContentToken = true
-              accumulatedContent += partText
-              callbacks.onToken(partText)
-            }
-          }
-        }
-
-        // 如果 SDK 只提供 chunk.text，则回退到该字段
-        const chunkText = (chunk as any).text
-        if (chunkText && !emittedContentToken) {
-          accumulatedContent += chunkText
-          callbacks.onToken(chunkText)
-        }
-      }
-
-      // 构建完整响应
-      const response: LLMResponse = {
-        content: accumulatedContent,
-        reasoning: accumulatedReasoning || undefined,
-        metadata: {
-          model: config.modelMeta.id
-        }
-      }
-
-      await callbacks.onComplete(response)
+      await this.consumeContentStream(responseStream, config.modelMeta.id, callbacks)
     } catch (error) {
       console.error('[GeminiAdapter] Stream error:', error)
       callbacks.onError(error instanceof Error ? error : new Error(String(error)))
       throw error // 保留原始错误堆栈
     }
+  }
+
+  /**
+   * 发送带工具调用的流式消息（覆盖基类模板方法）
+   */
+  public async sendMessageStreamWithTools(
+    messages: Message[],
+    config: TextModelConfig,
+    tools: ToolDefinition[],
+    callbacks: StreamHandlers
+  ): Promise<void> {
+    this.validateMessages(messages)
+    await this.doSendMessageStreamWithTools(messages, config, tools, callbacks)
   }
 
   /**
@@ -921,10 +926,12 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
 
       let accumulatedContent = ''
       let accumulatedReasoning = ''
+      let usage: LLMTokenUsage | undefined
       const toolCalls: ToolCall[] = []
 
       // 遍历流式响应
       for await (const chunk of responseStream) {
+        usage = normalizeGeminiUsage(chunk?.usageMetadata) ?? usage
         const text = chunk.text
         if (text) {
           accumulatedContent += text
@@ -968,7 +975,8 @@ export class GeminiAdapter extends AbstractTextProviderAdapter {
         reasoning: accumulatedReasoning || undefined,
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         metadata: {
-          model: config.modelMeta.id
+          model: config.modelMeta.id,
+          ...(usage ? { usage } : {})
         }
       }
 

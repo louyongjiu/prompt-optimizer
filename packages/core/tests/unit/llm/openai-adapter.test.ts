@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { OpenAIAdapter } from '../../../src/services/llm/adapters/openai-adapter';
 import { OpenAICompatibleAdapter } from '../../../src/services/llm/adapters/openai-compatible-adapter';
 import type { TextModelConfig, Message } from '../../../src/services/llm/types';
+import { LLMService } from '../../../src/services/llm/service';
+import { TemplateProcessor } from '../../../src/services/template/processor';
 
 // 创建 mock OpenAI 实例
 let mockOpenAIInstance: any;
@@ -77,6 +79,20 @@ describe('OpenAIAdapter', () => {
   const mockMessages: Message[] = [
     { role: 'user', content: 'Hello, world!' }
   ];
+
+  const chatUsage = {
+    prompt_tokens: 10,
+    completion_tokens: 4,
+    prompt_tokens_details: { cached_tokens: 3 },
+    total_tokens: 14
+  };
+  const responsesUsage = {
+    input_tokens: 10,
+    output_tokens: 4,
+    input_tokens_details: { cached_tokens: 3 },
+    total_tokens: 14
+  };
+  const expectedUsage = { inputTokens: 10, outputTokens: 4, cachedInputTokens: 3, totalTokens: 14 };
 
   beforeEach(() => {
     adapter = new OpenAIAdapter();
@@ -183,6 +199,64 @@ describe('OpenAIAdapter', () => {
     });
   });
 
+  describe('tool call history', () => {
+    const calls = ['north', 'south'].map(region => ({
+      id: `call_${region}`,
+      type: 'function' as const,
+      function: { name: 'weather', arguments: JSON.stringify({ region }) }
+    }));
+    const messages = TemplateProcessor.processConversationMessages([
+      { role: 'user', content: 'Compare {{locations}}', id: 'local-id', originalContent: 'draft' },
+      { role: 'assistant', content: '', tool_calls: calls },
+      { role: 'tool', content: '{{value}}', tool_call_id: 'call_south' },
+      { role: 'tool', content: '', tool_call_id: 'call_north' }
+    ], { locations: 'both regions', value: '21' });
+
+    it.each(['plain', 'stream', 'stream with tools'])('keeps parallel calls paired in Chat Completions (%s)', async mode => {
+      const llm = new LLMService({ getModel: vi.fn().mockResolvedValue(mockConfig) });
+      const create = mockOpenAIInstance.chat.completions.create;
+      const handlers = { onToken: vi.fn(), onComplete: vi.fn(), onError: vi.fn() };
+      if (mode === 'plain') {
+        create.mockResolvedValue({ choices: [{ message: { content: 'Done' } }] });
+        await llm.sendMessage(messages, mockConfig.id);
+      } else {
+        create.mockResolvedValue([{ choices: [{ delta: { content: 'Done' } }] }]);
+        if (mode === 'stream') await llm.sendMessageStream(messages, mockConfig.id, handlers);
+        else await llm.sendMessageStreamWithTools(messages, mockConfig.id, [
+          { type: 'function', function: { name: 'weather' } }
+        ], handlers);
+      }
+
+      expect(create.mock.calls[0][0].messages).toEqual([
+        { role: 'user', content: 'Compare both regions' },
+        { role: 'assistant', content: '', tool_calls: calls },
+        { role: 'tool', content: '21', tool_call_id: 'call_south' },
+        { role: 'tool', content: '', tool_call_id: 'call_north' }
+      ]);
+    });
+
+    it('sends calls before their outputs in Responses without an empty assistant item', async () => {
+      const config = { ...mockConfig, connectionConfig: { ...mockConfig.connectionConfig, requestStyle: 'responses' } };
+      const create = mockOpenAIInstance.responses.create;
+      create.mockResolvedValue({ output_text: 'Done' });
+
+      await adapter.sendMessage(messages, config);
+
+      expect(create.mock.calls[0][0].input).toEqual([
+        { role: 'user', content: 'Compare both regions' },
+        { type: 'function_call', call_id: 'call_north', name: 'weather', arguments: '{"region":"north"}' },
+        { type: 'function_call', call_id: 'call_south', name: 'weather', arguments: '{"region":"south"}' },
+        { type: 'function_call_output', call_id: 'call_south', output: '21' },
+        { type: 'function_call_output', call_id: 'call_north', output: '' }
+      ]);
+    });
+
+    it('still rejects an empty assistant message without calls', async () => {
+      await expect(adapter.sendMessage([{ role: 'assistant', content: '', tool_calls: [] }], mockConfig))
+        .rejects.toThrow('Each message must have role and content');
+    });
+  });
+
   describe('sendMessage', () => {
     it('should return LLMResponse with correct format', async () => {
       // Mock OpenAI response
@@ -202,7 +276,8 @@ describe('OpenAIAdapter', () => {
         usage: {
           prompt_tokens: 10,
           completion_tokens: 20,
-          total_tokens: 30
+          total_tokens: 30,
+          prompt_tokens_details: { cached_tokens: 4 }
         }
       };
 
@@ -214,7 +289,95 @@ describe('OpenAIAdapter', () => {
       expect(response.reasoning).toBeUndefined();
       expect(response.metadata).toEqual({
         model: 'gpt-5-mini',
-        finishReason: 'stop'
+        finishReason: 'stop',
+        usage: { inputTokens: 10, outputTokens: 20, cachedInputTokens: 4, totalTokens: 30 }
+      });
+    });
+
+    it.each([
+      {
+        label: 'DeepSeek cache hits when the standard field is invalid',
+        usage: { prompt_tokens_details: { cached_tokens: -1 }, prompt_cache_hit_tokens: 5 },
+        expected: { inputTokens: null, outputTokens: null, cachedInputTokens: 5, totalTokens: null }
+      },
+      {
+        label: 'zero counts and a missing total, with the standard cache field taking precedence',
+        usage: { prompt_tokens: 0, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 5 },
+        expected: { inputTokens: 0, outputTokens: 7, cachedInputTokens: 0, totalTokens: null }
+      },
+      {
+        label: 'a reported total alongside invalid numeric fields',
+        usage: { prompt_tokens: '12', completion_tokens: 1.5, total_tokens: 0 },
+        expected: { inputTokens: null, outputTokens: null, cachedInputTokens: null, totalTokens: 0 }
+      },
+      { label: 'missing usage', usage: undefined, expected: undefined },
+      { label: 'null usage', usage: null, expected: undefined },
+      { label: 'empty usage', usage: {}, expected: undefined },
+      {
+        label: 'entirely invalid usage',
+        usage: { prompt_tokens: -1, completion_tokens: '2', total_tokens: Infinity, prompt_cache_hit_tokens: true },
+        expected: undefined
+      }
+    ])('should handle $label', async ({ usage, expected }) => {
+      mockOpenAIInstance.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: 'Answer' }, finish_reason: 'stop' }],
+        ...(usage === undefined ? {} : { usage })
+      });
+
+      const response = await adapter.sendMessage(mockMessages, mockConfig);
+
+      expect(response.content).toBe('Answer');
+      expect(response.metadata).toStrictEqual({
+        model: 'gpt-5-mini',
+        finishReason: 'stop',
+        ...(expected === undefined ? {} : { usage: expected })
+      });
+    });
+
+    it('should capture the latest valid usage from raw SSE', async () => {
+      const chunks = [
+        { choices: [{ delta: { content: 'Answer' } }], usage: { prompt_tokens: 1 } },
+        { choices: [{ delta: {}, finish_reason: 'stop' }] },
+        { choices: [], usage: chatUsage },
+        { usage: { total_tokens: -1 } }
+      ];
+      mockOpenAIInstance.chat.completions.create.mockResolvedValue(
+        [...chunks.map(chunk => `data: ${JSON.stringify(chunk)}`), 'data: [DONE]'].join('\n\n')
+      );
+
+      const response = await adapter.sendMessage(mockMessages, mockConfig);
+      expect(response.content).toBe('Answer');
+      expect(response.metadata).toEqual({
+        model: 'gpt-5-mini', finishReason: 'stop', usage: expectedUsage
+      });
+    });
+
+    it('should capture usage from a JSON string fallback', async () => {
+      mockOpenAIInstance.chat.completions.create.mockResolvedValue(JSON.stringify({
+        choices: [{ message: { content: 'Answer' }, finish_reason: 'stop' }],
+        usage: chatUsage
+      }));
+
+      const response = await adapter.sendMessage(mockMessages, mockConfig);
+      expect(response.content).toBe('Answer');
+      expect(response.metadata).toEqual({
+        model: 'gpt-5-mini', finishReason: 'stop', usage: expectedUsage
+      });
+    });
+
+    it('should capture usage when a non-streaming request receives an async stream', async () => {
+      mockOpenAIInstance.chat.completions.create.mockResolvedValue({
+        async *[Symbol.asyncIterator]() {
+          yield { choices: [{ delta: { content: 'Answer' }, finish_reason: 'stop' }] };
+          yield { usage: chatUsage };
+          yield { choices: [], usage: null };
+        }
+      });
+
+      const response = await adapter.sendMessage(mockMessages, mockConfig);
+      expect(response.content).toBe('Answer');
+      expect(response.metadata).toEqual({
+        model: 'gpt-5-mini', finishReason: 'stop', usage: expectedUsage
       });
     });
 
@@ -248,7 +411,8 @@ describe('OpenAIAdapter', () => {
       mockOpenAIInstance.responses.create.mockResolvedValue({
         id: 'resp_123',
         object: 'response',
-        output_text: 'Hello from responses'
+        output_text: 'Hello from responses',
+        usage: responsesUsage
       });
 
       const response = await adapter.sendMessage(mockMessages, responsesConfig);
@@ -264,7 +428,7 @@ describe('OpenAIAdapter', () => {
       expect(response.content).toBe('Hello from responses');
       expect(response.metadata).toEqual({
         model: 'gpt-5-mini',
-        finishReason: undefined
+        usage: expectedUsage
       });
     });
   });
@@ -539,6 +703,9 @@ describe('OpenAIAdapter', () => {
               finish_reason: 'stop'
             }]
           };
+          yield { choices: [], usage: { prompt_tokens: 3 } };
+          yield { usage: chatUsage };
+          yield { usage: { total_tokens: -1 } };
         }
       };
 
@@ -555,7 +722,128 @@ describe('OpenAIAdapter', () => {
 
       expect(callbacks.onToken).toHaveBeenCalledWith('Hello');
       expect(callbacks.onToken).toHaveBeenCalledWith(' World');
-      expect(callbacks.onComplete).toHaveBeenCalled();
+      expect(callbacks.onComplete).toHaveBeenCalledWith({
+        content: 'Hello World',
+        reasoning: undefined,
+        metadata: { model: 'gpt-5-mini', usage: expectedUsage }
+      });
+      expect(mockOpenAIInstance.chat.completions.create.mock.calls[0][0]).toEqual(
+        expect.objectContaining({
+          stream: true,
+          stream_options: { include_usage: true }
+        })
+      );
+      expect(callbacks.onError).not.toHaveBeenCalled();
+    });
+
+    it('should not inject stream_options for custom baseURL, compatible adapter, or explicit stream_options', async () => {
+      const makeStream = () => ({
+        async *[Symbol.asyncIterator]() {
+          yield { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] };
+        }
+      });
+      const callbacks = { onToken: vi.fn(), onComplete: vi.fn(), onError: vi.fn() };
+
+      mockOpenAIInstance.chat.completions.create.mockResolvedValue(makeStream());
+      await adapter.sendMessageStream(mockMessages, {
+        ...mockConfig,
+        connectionConfig: { apiKey: 'test-api-key', baseURL: 'https://proxy.example.com/v1' }
+      }, callbacks);
+      expect(mockOpenAIInstance.chat.completions.create.mock.calls[0][0]).not.toHaveProperty('stream_options');
+
+      mockOpenAIInstance.chat.completions.create.mockResolvedValue(makeStream());
+      await openAICompatibleAdapter.sendMessageStream(mockMessages, {
+        ...mockConfig,
+        providerMeta: { ...mockConfig.providerMeta, id: 'openai-compatible' },
+        connectionConfig: { apiKey: 'test-api-key', baseURL: 'https://api.openai.com/v1' }
+      }, callbacks);
+      expect(mockOpenAIInstance.chat.completions.create.mock.calls[1][0]).not.toHaveProperty('stream_options');
+
+      mockOpenAIInstance.chat.completions.create.mockResolvedValue(makeStream());
+      await adapter.sendMessageStream(mockMessages, {
+        ...mockConfig,
+        paramOverrides: { stream_options: { include_usage: false } }
+      }, callbacks);
+      expect(mockOpenAIInstance.chat.completions.create.mock.calls[2][0].stream_options).toEqual({
+        include_usage: false
+      });
+    });
+
+    it.each(['chat_completions', 'responses'])('reports each complete tool call once while streaming %s', async requestStyle => {
+      const received: string[] = [];
+      const calls = [
+        ['{"where":{"city":"Paris"}', '}', ' ', '\n'],
+        ['{"where":', '{"city":"Oslo"}}  '],
+        ['{"where":"unfinished}']
+      ];
+      const stream = {
+        async *[Symbol.asyncIterator]() {
+          for (const [index, fragments] of calls.entries()) {
+            const id = `call_${index}`;
+            if (requestStyle === 'responses') {
+              yield {
+                type: 'response.output_item.added', output_index: index,
+                item: { type: 'function_call', call_id: id, name: 'lookup', arguments: '' }
+              };
+              for (const delta of fragments) {
+                yield { type: 'response.function_call_arguments.delta', output_index: index, delta };
+              }
+            } else {
+              yield { choices: [{ delta: { tool_calls: [{ index, id, type: 'function', function: { name: 'lookup' } }] } }] };
+              for (const delta of fragments) {
+                yield { choices: [{ delta: { tool_calls: [{ index, function: { arguments: delta } }] } }] };
+              }
+            }
+            if (index === 0) expect(received).toEqual(['call_0']);
+          }
+        }
+      };
+      const endpoint = requestStyle === 'responses' ? mockOpenAIInstance.responses : mockOpenAIInstance.chat.completions;
+      endpoint.create.mockResolvedValue(stream);
+      const onComplete = vi.fn();
+      await adapter.sendMessageStreamWithTools(mockMessages, {
+        ...mockConfig, connectionConfig: { ...mockConfig.connectionConfig, requestStyle }
+      }, [{ type: 'function', function: { name: 'lookup' } }], {
+        onToken: vi.fn(), onToolCall: call => received.push(call.id), onComplete, onError: vi.fn()
+      });
+
+      expect(received).toEqual(['call_0', 'call_1']);
+      expect(onComplete.mock.calls[0][0].toolCalls[0].function.arguments).toBe(calls[0].join(''));
+    });
+
+    it('should capture usage-only Chat Completions chunks in tool streams', async () => {
+      mockOpenAIInstance.chat.completions.create.mockResolvedValue({
+        async *[Symbol.asyncIterator]() {
+          yield {
+            choices: [{ delta: { tool_calls: [{
+              index: 0,
+              id: 'call_1',
+              type: 'function',
+              function: { name: 'lookup', arguments: '{}' }
+            }] } }]
+          };
+          yield { choices: [], usage: { total_tokens: 1 } };
+          yield { usage: chatUsage };
+        }
+      });
+      const callbacks = { onToken: vi.fn(), onComplete: vi.fn(), onError: vi.fn() };
+
+      await adapter.sendMessageStreamWithTools(mockMessages, mockConfig, [
+        { type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }
+      ], callbacks);
+
+      expect(callbacks.onComplete).toHaveBeenCalledWith({
+        content: '',
+        reasoning: undefined,
+        toolCalls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }],
+        metadata: { model: 'gpt-5-mini', usage: expectedUsage }
+      });
+      expect(mockOpenAIInstance.chat.completions.create.mock.calls[0][0]).toEqual(
+        expect.objectContaining({
+          stream: true,
+          stream_options: { include_usage: true }
+        })
+      );
       expect(callbacks.onError).not.toHaveBeenCalled();
     });
 
@@ -585,7 +873,8 @@ describe('OpenAIAdapter', () => {
           yield {
             type: 'response.completed',
             response: {
-              output_text: 'Hello Responses'
+              output_text: 'Hello Responses',
+              usage: responsesUsage
             }
           };
         }
@@ -615,7 +904,8 @@ describe('OpenAIAdapter', () => {
         content: 'Hello Responses',
         reasoning: undefined,
         metadata: {
-          model: 'gpt-5-mini'
+          model: 'gpt-5-mini',
+          usage: expectedUsage
         }
       });
       expect(callbacks.onError).not.toHaveBeenCalled();
@@ -651,6 +941,59 @@ describe('OpenAIAdapter', () => {
       await expect(
         adapter.sendMessageStream(mockMessages, responsesConfig, callbacks)
       ).rejects.toThrow('Missing required parameter: workspaceid');
+
+      expect(callbacks.onError).toHaveBeenCalled();
+      expect(callbacks.onComplete).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        label: 'flat error event',
+        event: {
+          type: 'error',
+          code: 'rate_limit_exceeded',
+          message: 'Rate limit reached for requests'
+        },
+        expectedMessage: 'rate_limit_exceeded: Rate limit reached for requests'
+      },
+      {
+        label: 'nested error event',
+        event: {
+          type: 'error',
+          error: {
+            code: 'server_error',
+            message: 'Upstream failure'
+          }
+        },
+        expectedMessage: 'server_error: Upstream failure'
+      }
+    ])('should surface Responses stream type="error" ($label)', async ({ event, expectedMessage }) => {
+      const responsesConfig: TextModelConfig = {
+        ...mockConfig,
+        connectionConfig: {
+          ...mockConfig.connectionConfig,
+          requestStyle: 'responses'
+        }
+      };
+
+      const mockStream = {
+        [Symbol.asyncIterator]: async function* () {
+          yield event;
+        }
+      };
+
+      mockOpenAIInstance.responses.create.mockResolvedValue(mockStream);
+
+      const callbacks = {
+        onToken: vi.fn(),
+        onReasoningToken: vi.fn(),
+        onComplete: vi.fn(),
+        onError: vi.fn()
+      };
+
+      await expect(
+        adapter.sendMessageStream(mockMessages, responsesConfig, callbacks)
+      ).rejects.toThrow(expectedMessage);
 
       expect(callbacks.onError).toHaveBeenCalled();
       expect(callbacks.onComplete).not.toHaveBeenCalled();
@@ -732,7 +1075,7 @@ describe('OpenAIAdapter', () => {
           model: 'gpt-5-mini',
           input: [{ role: 'user', content: 'Hello, world!' }],
           stream: true,
-          tools
+          tools: [{ type: 'function', ...tools[0].function }]
         })
       );
       expect(callbacks.onToolCall).toHaveBeenCalledWith({
@@ -888,6 +1231,7 @@ describe('OpenAIAdapter', () => {
               finish_reason: 'stop'
             }]
           };
+          yield { choices: [], usage: chatUsage };
         }
       };
 
@@ -937,7 +1281,17 @@ describe('OpenAIAdapter', () => {
       );
       expect(callbacks.onToken).toHaveBeenCalledWith('视觉');
       expect(callbacks.onToken).toHaveBeenCalledWith('结果');
-      expect(callbacks.onComplete).toHaveBeenCalled();
+      expect(callbacks.onComplete).toHaveBeenCalledWith({
+        content: '视觉结果',
+        reasoning: undefined,
+        metadata: { model: 'gpt-5-mini', usage: expectedUsage }
+      });
+      expect(mockOpenAIInstance.chat.completions.create.mock.calls[0][0]).toEqual(
+        expect.objectContaining({
+          stream: true,
+          stream_options: { include_usage: true }
+        })
+      );
       expect(callbacks.onError).not.toHaveBeenCalled();
     });
 

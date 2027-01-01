@@ -6,12 +6,12 @@ const messages = {
     },
     "user": {
       "label": "Variable Mode",
-      "tooltip": "Optimize single user prompt, focus on variables and tools"
+      "tooltip": "Build reusable prompts with {'{{'}variables{'}}'} and test with different values on the right"
     },
     "system": {
       "label": "Multi-Message Mode",
-      "tooltip": "Optimize multiple system messages with full conversation management",
-      "selectMessageHint": "Select a system/user message to view its V0/V1 results"
+      "tooltip": "Optimize and test a selected system/user message within a full multi-turn conversation",
+      "selectMessageHint": "Select a system/user message to view and compare its original and optimized versions"
     },
     "actions": {
       "globalVariables": "Global Variables",
@@ -77,6 +77,7 @@ const messages = {
     "addFirstMessage": "Add your first message",
     "addMessage": "Add Message",
     "noTools": "No tools",
+    "toolsEmptyHint": "Define Function Calling tool names and JSON Schema parameters to test whether models invoke them accurately (validates tool calls only; does not call external APIs).",
     "addFirstTool": "Add first tool",
     "addTool": "Add Tool",
     "noDescription": "No description",
@@ -274,7 +275,16 @@ const messages = {
     },
     "title": "Data Manager",
     "backupReminder": {
-      "tooltip": "No data export in over 10 days. Export a local copy."
+      "tooltip": "Saved assets changed since your last backup. Consider backing up.",
+      "bannerCloud": "Your last cloud backup was {days} days ago, and your favorites, custom templates, or model connections have changed.",
+      "bannerLocal": "Your last local export was {days} days ago, and your favorites, custom templates, or model connections have changed.",
+      "bannerGeneric": "Your last backup was {days} days ago, and your favorites, custom templates, or model connections have changed.",
+      "lastBackupLabel": "Last backup: {date}",
+      "lastBackupWithKind": "Last backup: {date} ({kind})",
+      "neverBackedUp": "No backup recorded yet",
+      "kindCloud": "Cloud",
+      "kindLocal": "Local",
+      "toggleLabel": "30-day backup reminder"
     },
     "export": {
       "title": "Export Data",

@@ -5,12 +5,14 @@ import type {
   TextModelConfig,
   Message,
   ImageUnderstandingRequest,
+  VideoUnderstandingRequest,
   LLMResponse,
   StreamHandlers,
   ToolDefinition,
   ParameterDefinition
 } from '../types'
 import { RequestConfigError } from '../errors'
+import { toolMessageFields } from '../messages'
 
 /**
  * 抽象文本模型Provider适配器基类
@@ -84,6 +86,10 @@ export abstract class AbstractTextProviderAdapter implements ITextProviderAdapte
     throw new RequestConfigError(
       `${this.getProvider().name} does not support image understanding requests`
     )
+  }
+
+  async sendVideoUnderstanding(_request: VideoUnderstandingRequest, _config: TextModelConfig): Promise<LLMResponse> {
+    throw new RequestConfigError(`${this.getProvider().name} does not support video input`)
   }
 
   /**
@@ -185,7 +191,7 @@ export abstract class AbstractTextProviderAdapter implements ITextProviderAdapte
     }
 
     for (const msg of messages) {
-      if (!msg.role || !msg.content) {
+      if (!msg.role || (!msg.content && !toolMessageFields(msg))) {
         throw new RequestConfigError('Each message must have role and content')
       }
 
@@ -369,6 +375,28 @@ export abstract class AbstractTextProviderAdapter implements ITextProviderAdapte
 
     // 更新缓冲区为已处理的内容
     thinkState.buffer = ''
+  }
+
+  /**
+   * 流结束时发送缓冲区中剩余的内容。
+   * 末尾的 `<`、`<th`、`</thi` 等可能是不完整的think标签而被保留，流结束后它们就是普通文本。
+   *
+   * @param callbacks 流式回调
+   * @param thinkState processStreamContentWithThinkTags 使用的状态对象
+   */
+  protected flushThinkTagBuffer(
+    callbacks: StreamHandlers,
+    thinkState: { isInThinkMode: boolean; buffer: string }
+  ): void {
+    const remaining = thinkState.buffer
+    thinkState.buffer = ''
+    if (!remaining) return
+
+    if (thinkState.isInThinkMode) {
+      callbacks.onReasoningToken?.(remaining)
+    } else {
+      callbacks.onToken(remaining)
+    }
   }
 
   /**

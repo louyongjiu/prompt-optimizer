@@ -31,12 +31,12 @@
                         {{ format.name }}
                     </NButton>
                 </NSpace>
-                <p class="text-xs text-gray-500 mt-2">
+                <NText depth="3" class="block text-xs mt-2">
                     {{
                         importFormats.find((f) => f.id === selectedImportFormat)
                             ?.description
                     }}
-                </p>
+                </NText>
             </div>
 
             <!-- 文件上传 -->
@@ -74,9 +74,9 @@
                 class="font-mono text-sm"
             />
 
-            <div v-if="importError" class="text-sm text-red-500 mt-2">
+            <NText v-if="importError" type="error" class="block text-sm mt-2">
                 {{ importError }}
-            </div>
+            </NText>
         </template>
 
         <template #action>
@@ -129,12 +129,12 @@
                         {{ format.name }}
                     </NButton>
                 </NSpace>
-                <p class="text-xs text-gray-500 mt-2">
+                <NText depth="3" class="block text-xs mt-2">
                     {{
                         exportFormats.find((f) => f.id === selectedExportFormat)
                             ?.description
                     }}
-                </p>
+                </NText>
             </div>
 
             <!-- 导出预览 -->
@@ -149,9 +149,9 @@
                     :autosize="{ minRows: 8, maxRows: 12 }"
                     class="font-mono text-sm"
                 />
-                <div v-if="exportError" class="text-sm text-red-500 mt-2">
+                <NText v-if="exportError" type="error" class="block text-sm mt-2">
                     {{ exportError }}
-                </div>
+                </NText>
             </div>
         </template>
 
@@ -203,6 +203,8 @@ import {
 } from "naive-ui";
 import { useContextEditor } from '../../composables/context/useContextEditor';
 import { STANDARD_PROMPT_FORMAT } from '../../services/DataImportExportManager';
+import { messageContentToText } from '../../utils/message-content';
+import { toMessageRole } from '../../utils/message-role';
 import type { ConversationMessage, ToolDefinition } from "@prompt-optimizer/core";
 import type { StandardPromptData } from "../../types";
 
@@ -370,25 +372,9 @@ const handleClose = () => {
 const normalizeMessage = (
     msg: Partial<ConversationMessage>,
 ): ConversationMessage => {
-    const normalizedRole = (msg.role ?? "user") as ConversationMessage["role"];
-
-    let content = "";
-    if (typeof msg.content === "string") {
-        content = msg.content;
-    } else if (msg.content != null) {
-        try {
-            content =
-                typeof msg.content === "object"
-                    ? JSON.stringify(msg.content)
-                    : String(msg.content);
-        } catch {
-            content = String(msg.content);
-        }
-    }
-
     const normalized: ConversationMessage = {
-        role: normalizedRole,
-        content,
+        role: toMessageRole(msg.role),
+        content: messageContentToText(msg.content),
     };
 
     if (typeof msg.name === "string") normalized.name = msg.name;
@@ -523,7 +509,7 @@ const handleExportToFile = () => {
 
         const success = contextEditor.exportToFile(
             selectedExportFormat.value as ExportFormat,
-            `context-export-${Date.now()}`,
+            `context-export-${Date.now()}.json`,
         );
 
         if (success) {

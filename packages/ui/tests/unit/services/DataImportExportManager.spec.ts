@@ -41,6 +41,58 @@ describe('DataImportExportManager', () => {
     expect(manager.importFromClipboard(JSON.stringify(data)).success).toBe(true)
   })
 
+  const textParts = [
+    { type: 'text', text: 'Summarize this:' },
+    { type: 'text', text: '{{article}}' },
+  ]
+  const mixedParts = [
+    { type: 'text', text: 'What is this?' },
+    { type: 'image_url', image_url: { url: 'https://example.com/cat.png' } },
+  ]
+
+  it.each([
+    ['openai', (messages: unknown[]) => ({ model: 'gpt-test', messages })],
+    ['langfuse', (messages: unknown[]) => ({ id: 'trace-1', input: { messages } })],
+    ['conversation', (messages: unknown[]) => messages],
+  ])('imports message content parts and null content from the %s format', (format, wrap) => {
+    const manager = new DataImportExportManager()
+    const toolCalls = [
+      { id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{}' } },
+    ]
+    const data = wrap([
+      { role: 'user', content: textParts },
+      { role: 'assistant', content: null, tool_calls: toolCalls },
+      { role: 'user', content: mixedParts },
+    ])
+
+    expect(manager.detectFormat(data)).toBe(format)
+    expect(manager.importFromClipboard(JSON.stringify(data)).data?.messages).toEqual([
+      { role: 'user', content: 'Summarize this:\n{{article}}' },
+      { role: 'assistant', content: '', tool_calls: toolCalls },
+      { role: 'user', content: JSON.stringify(mixedParts) },
+    ])
+  })
+
+  it.each([
+    ['openai', (messages: unknown[]) => ({ model: 'gpt-test', messages })],
+    ['langfuse', (messages: unknown[]) => ({ id: 'trace-1', input: { messages } })],
+    ['conversation', (messages: unknown[]) => messages],
+  ])('imports developer messages as system messages from the %s format', (format, wrap) => {
+    const manager = new DataImportExportManager()
+    const data = wrap([
+      { role: 'developer', content: 'Answer in French.' },
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'bonjour' },
+    ])
+
+    expect(manager.detectFormat(data)).toBe(format)
+    expect(manager.importFromClipboard(JSON.stringify(data)).data?.messages).toEqual([
+      { role: 'system', content: 'Answer in French.' },
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'bonjour' },
+    ])
+  })
+
   it('marks standard exports so model and metadata round-trip unambiguously', async () => {
     const manager = new DataImportExportManager()
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
@@ -133,5 +185,101 @@ describe('DataImportExportManager', () => {
     expect(manager.importFromClipboard(JSON.stringify(data))).toEqual(
       expect.objectContaining({ success: false }),
     )
+  })
+
+  it('appends .json on exportToFile and imports the exported filename back', async () => {
+    const manager = new DataImportExportManager()
+    const data = {
+      messages: [{ role: 'user' as const, content: 'roundtrip' }],
+      metadata: { source: 'manual' as const, origin: 'import_export_dialog' },
+    }
+    const click = vi.fn()
+    let downloadedName = ''
+    let exportedBlob: Blob | null = null
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      exportedBlob = blob as Blob
+      return 'blob:test'
+    })
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const originalCreateElement = document.createElement.bind(document)
+    const createElement = vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      const el = originalCreateElement(tagName)
+      if (tagName === 'a') {
+        Object.defineProperty(el, 'download', {
+          set(value: string) { downloadedName = value },
+          get() { return downloadedName },
+        })
+        el.click = click
+      }
+      return el
+    }) as typeof document.createElement)
+
+    try {
+      manager.exportToFile(data, 'standard', 'context-export-123')
+      expect(downloadedName).toBe('context-export-123.json')
+      expect(click).toHaveBeenCalledOnce()
+      expect(exportedBlob).not.toBeNull()
+
+      const exportedText = await exportedBlob!.text()
+      const file = new File([exportedText], downloadedName, { type: 'application/json' })
+      const imported = await manager.importFromFile(file)
+      expect(imported.success).toBe(true)
+      expect(imported.data?.messages).toEqual(data.messages)
+    } finally {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+      createElement.mockRestore()
+    }
+  })
+
+  it('accepts .txt files containing JSON and rejects unsupported extensions', async () => {
+    const manager = new DataImportExportManager()
+    const data = { messages: [{ role: 'user' as const, content: 'from txt' }] }
+
+    await expect(
+      manager.importFromFile(new File([JSON.stringify(data)], 'context.txt', { type: 'text/plain' })),
+    ).resolves.toEqual({ success: true, data })
+
+    await expect(
+      manager.importFromFile(new File([JSON.stringify(data)], 'context.csv', { type: 'text/csv' })),
+    ).resolves.toEqual(expect.objectContaining({ success: false }))
+  })
+
+  it('detects LangFuse payloads without id, LangFuse array exports, and empty-content conversations', () => {
+    const manager = new DataImportExportManager()
+
+    const langfuseWithoutId = {
+      input: {
+        messages: [
+          { role: 'system', content: 'system prompt' },
+          { role: 'user', content: 'user prompt' },
+        ],
+      },
+      metadata: { traceId: 'abc123' },
+    }
+    expect(manager.detectFormat(langfuseWithoutId)).toBe('langfuse')
+    expect(manager.importFromClipboard(JSON.stringify(langfuseWithoutId)).success).toBe(true)
+
+    const langfuseArray = [
+      {
+        id: 'trace-1',
+        input: { messages: [{ role: 'user', content: 'hello' }] },
+      },
+    ]
+    expect(manager.detectFormat(langfuseArray)).toBe('langfuse')
+    expect(manager.importFromClipboard(JSON.stringify(langfuseArray)).success).toBe(true)
+
+    const emptyContentConversation = [
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'search', arguments: '{}' } }],
+      },
+      { role: 'tool', content: '{"ok":true}', tool_call_id: 'call_1' },
+    ]
+    expect(manager.detectFormat(emptyContentConversation)).toBe('conversation')
+    const imported = manager.importFromClipboard(JSON.stringify(emptyContentConversation))
+    expect(imported.success).toBe(true)
+    expect(imported.data?.messages).toHaveLength(2)
   })
 })

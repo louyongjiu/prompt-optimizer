@@ -9,12 +9,12 @@
         "
         size="medium"
         :segmented="{ content: true }"
-        :style="modalStyle"
+        class="variable-editor-modal"
         @after-leave="onAfterLeave"
         :mask-closable="!isCompact || !isBusy"
         compact-class="mobile-variable-editor"
     >
-        <NAlert v-if="isCompact && saveError" type="error" class="variable-save-error">{{ saveError }}</NAlert>
+        <NAlert v-if="saveError" type="error" class="variable-save-error">{{ saveError }}</NAlert>
         <NForm
             ref="formRef"
             :model="formData"
@@ -36,7 +36,7 @@
                 <template #feedback>
                     <NText
                         depth="3"
-                        style="font-size: 12px; display: block; margin-top: 4px"
+                        class="variable-editor-help"
                     >
                         {{ t("variables.editor.variableNameHelp") }}
                     </NText>
@@ -64,7 +64,7 @@
                 <template #feedback>
                     <NText
                         depth="3"
-                        style="font-size: 12px; display: block; margin-top: 4px"
+                        class="variable-editor-help"
                     >
                         {{ t("variables.editor.variableValueHelp") }}
                     </NText>
@@ -73,7 +73,7 @@
         </NForm>
 
         <template #footer>
-            <NSpace justify="end" :class="{ 'variable-editor-actions': isCompact }">
+            <div class="variable-editor-actions">
                 <NButton @click="cancel" :disabled="isBusy">
                     {{ t("common.cancel") }}
                 </NButton>
@@ -85,7 +85,7 @@
                 >
                     {{ isEditing ? t("common.save") : t("common.add") }}
                 </NButton>
-            </NSpace>
+            </div>
         </template>
     </NModal>
 </template>
@@ -100,7 +100,6 @@ import {
     NFormItem,
     NInput,
     NButton,
-    NSpace,
     NText,
     NAlert,
     type FormInst,
@@ -108,6 +107,7 @@ import {
 } from "naive-ui";
 import {
     PREDEFINED_VARIABLES,
+    VARIABLE_VALIDATION,
     getVariableNameValidationError,
 } from "../../types/variable";
 
@@ -152,7 +152,6 @@ const localVisible = computed({
     },
 });
 
-const modalStyle = { width: "600px", maxWidth: "90vw" };
 
 // 状态管理
 const loading = ref(false);
@@ -229,7 +228,7 @@ const formRules: FormRules = {
         },
         {
             validator: (_rule: unknown, value: string) => {
-                if (value && value.trim().length > 5000) {
+                if (value && value.trim().length > VARIABLE_VALIDATION.MAX_VALUE_LENGTH) {
                     return new Error(t("variables.editor.errors.valueTooLong"));
                 }
             },
@@ -342,8 +341,30 @@ watch(
 </script>
 
 <style scoped>
+:global(.n-card.variable-editor-modal) {
+    width: min(600px, 90vw);
+}
+
+.variable-editor-help {
+    display: block;
+    margin-top: var(--ui-space-1);
+    color: var(--ui-text-3);
+    font-size: var(--ui-text-xs);
+}
+
+.variable-editor-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--ui-space-2);
+}
+
+.variable-save-error {
+    margin-bottom: var(--ui-space-3);
+}
+
 :global(.workspace-compact .mobile-variable-editor .n-form-item-label) {
-    font-size: 13px;
+    font-size: var(--ui-text-sm);
     line-height: 1.4;
 }
 :global(.workspace-compact .mobile-variable-editor .n-form-item-feedback-wrapper) {
@@ -352,6 +373,4 @@ watch(
 :global(.workspace-compact .mobile-variable-editor .variable-value-field) {
     margin-bottom: 0;
 }
-.variable-save-error { margin-bottom: 12px; }
-.variable-editor-actions { width: 100%; }
 </style>

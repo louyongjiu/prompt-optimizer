@@ -11,6 +11,8 @@ import type {
   ConversationMessage,
   ToolDefinition
 } from '../types'
+import { messageContentToText } from '../utils/message-content'
+import { toMessageRole } from '../utils/message-role'
 
 export class PromptDataConverter implements DataConverter {
   /**
@@ -25,13 +27,6 @@ export class PromptDataConverter implements DataConverter {
       const extractedTools: ToolDefinition[] = []
       let metadata: Record<string, unknown> = {}
       let messages: unknown[] | undefined
-
-      const coerceRole = (value: unknown): StandardMessage['role'] => {
-        const allowed: StandardMessage['role'][] = ['system', 'user', 'assistant', 'tool']
-        return typeof value === 'string' && allowed.includes(value as StandardMessage['role'])
-          ? (value as StandardMessage['role'])
-          : 'user'
-      }
 
       const ensureRecord = (value: unknown): Record<string, unknown> | undefined => {
         if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -112,26 +107,11 @@ export class PromptDataConverter implements DataConverter {
           continue
         }
 
-        const role = coerceRole(messageRecord.role)
-        if (typeof role !== 'string' || !['system', 'user', 'assistant', 'tool'].includes(role)) {
-          continue
-        }
-
+        const role = toMessageRole(messageRecord.role)
         const rawContent = messageRecord.content
-        let content = ''
-        if (typeof rawContent === 'string') {
-          content = rawContent
-        } else if (rawContent != null) {
-          try {
-            content = JSON.stringify(rawContent)
-          } catch {
-            content = String(rawContent)
-          }
-        }
-
         const standardMessage: StandardMessage = {
           role,
-          content
+          content: messageContentToText(rawContent)
         }
 
         if (typeof messageRecord.name === 'string') {
@@ -213,7 +193,11 @@ export class PromptDataConverter implements DataConverter {
       }
 
       const standardData: StandardPromptData = {
-        messages: request.messages,
+        messages: request.messages.map((message) => ({
+          ...message,
+          role: toMessageRole(message.role),
+          content: messageContentToText(message.content)
+        })),
         tools: request.tools,
         model: request.model,
         temperature: request.temperature,
@@ -257,27 +241,9 @@ export class PromptDataConverter implements DataConverter {
       }
 
       const standardMessages: StandardMessage[] = messages.map(rawMessage => {
-        const normalizedRole = ['system', 'user', 'assistant', 'tool'].includes(rawMessage.role as string)
-          ? (rawMessage.role as ConversationMessage['role'])
-          : 'user'
-
-        let content = ''
-        const rawContent = rawMessage.content
-        if (typeof rawContent === 'string') {
-          content = rawContent
-        } else if (rawContent != null) {
-          try {
-            content = typeof rawContent === 'object'
-              ? JSON.stringify(rawContent)
-              : String(rawContent)
-          } catch {
-            content = String(rawContent)
-          }
-        }
-
         const standardMessage: StandardMessage = {
-          role: normalizedRole,
-          content
+          role: toMessageRole(rawMessage.role),
+          content: messageContentToText(rawMessage.content)
         }
 
         if (typeof rawMessage.name === 'string') {
@@ -451,8 +417,9 @@ export class PromptDataConverter implements DataConverter {
   private replaceVariables(content: string, variables: Record<string, string>): string {
     let result = content
     for (const [name, value] of Object.entries(variables)) {
-      const pattern = new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`, 'g')
-      result = result.replace(pattern, value)
+      const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const pattern = new RegExp(`\\{\\{\\s*${escapedName}\\s*\\}\\}`, 'g')
+      result = result.replace(pattern, () => value)
     }
     return result
   }

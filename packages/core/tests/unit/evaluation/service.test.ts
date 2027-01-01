@@ -6,6 +6,7 @@ import {
   EvaluationModelError,
   EvaluationTemplateError,
 } from '../../../src/services/evaluation/errors'
+import { applyPatchOperationsToText } from '../../../src/utils/patch-plan'
 import type {
   CompareEvaluationRequest,
   EvaluationModeConfig,
@@ -489,11 +490,55 @@ describe('EvaluationService', () => {
       expect(res.score.dimensions[0].key).toBe('overall')
     })
 
+    it('unescapes HTML entities in patchPlan only when the prompt does not contain them', async () => {
+      const workspacePrompt = 'Escape HTML.\nWrite < as &lt;.\n<role>Helper</role>'
+      const patches = [
+        ['Escape HTML.', 'Write & as &amp;.'],
+        ['Write < as &lt;.', 'Write < as &lt; and > as &gt;.'],
+        ['&lt;role&gt;Helper&lt;/role&gt;', '&lt;role&gt;Translator&lt;/role&gt;'],
+      ]
+      mockLLMService.sendMessage.mockResolvedValueOnce(
+        JSON.stringify({
+          ...JSON.parse(mockEvaluationResult),
+          patchPlan: patches.map(([oldText, newText]) => ({ op: 'replace', oldText, newText })),
+        })
+      )
+
+      const res = await evaluationService.evaluate(createPromptOnlyRequest({ target: { workspacePrompt } }))
+      const patched = res.patchPlan.reduce((text, op) => applyPatchOperationsToText(text, op).text, workspacePrompt)
+
+      expect(patched).toBe(
+        'Write & as &amp;.\nWrite < as &lt; and > as &gt;.\n<role>Translator</role>'
+      )
+    })
+
     it('extracts overall score from plain text when JSON parsing fails', async () => {
       mockLLMService.sendMessage.mockResolvedValueOnce('Overall score: 85/100')
 
       const res = await evaluationService.evaluate(baseRequest)
       expect(res.score.overall).toBe(85)
     })
+
+    it.each([
+      '采用 100 分制，缺少待评估的输出，无法打分。',
+      '没有可评估的内容，以下是 3 点建议。',
+      '还需 5 分钟，暂时无法评分。',
+    ])('does not infer a score from Chinese prose: %s', async (content) => {
+      mockLLMService.sendMessage.mockResolvedValueOnce(content)
+
+      await expect(evaluationService.evaluate(baseRequest)).rejects.toThrow(
+        /no valid score JSON or recognizable overall score/
+      )
+    })
+
+    it.each(['85 分（满分100）', '按 100 分制，最终得分为 85 分。', '85点'])(
+      'finds a standalone score in %s',
+      async (content) => {
+        mockLLMService.sendMessage.mockResolvedValueOnce(content)
+
+        const res = await evaluationService.evaluate(baseRequest)
+        expect(res.score.overall).toBe(85)
+      }
+    )
   })
 })

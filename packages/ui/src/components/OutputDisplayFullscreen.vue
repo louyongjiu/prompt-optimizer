@@ -19,7 +19,7 @@
             :placeholder="placeholder"
             :loading="loading"
             :streaming="streaming"
-    :enable-stop="enableStop"
+            :enable-stop="enableStop"
             :compareService="compareService"
             @update:content="handleContentUpdate"
             @copy="handleCopy"
@@ -68,6 +68,7 @@ interface Props {
   placeholder?: string
 }
 const props = withDefaults(defineProps<Props>(), {
+  enableStop: true,
   content: '',
   originalContent: '',
   reasoning: '',
@@ -156,4 +157,12 @@ const handleCopy = (content: string, type: 'content' | 'reasoning' | 'all') => {
   emit('copy', content, type)
 }
 
-</script> 
+</script>
+
+<style scoped>
+.output-fullscreen-layout :deep(.markdown-content) {
+  max-width: min(86ch, 100%);
+  margin-inline: auto;
+  padding-inline: clamp(16px, 4vw, 48px);
+}
+</style>

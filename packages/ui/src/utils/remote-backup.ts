@@ -554,6 +554,7 @@ export const loadRemoteBackupSettings = (
 export const saveRemoteBackupSettings = (settings: RemoteBackupSettings): void => {
   if (typeof window === 'undefined') return
   window.localStorage.setItem(REMOTE_BACKUP_SETTINGS_KEY, JSON.stringify(rememberRemoteBackupProvider(settings)))
+  window.dispatchEvent(new CustomEvent('prompt-optimizer:data-backup-status-changed'))
 }
 
 const appendStep = (
@@ -827,7 +828,7 @@ abstract class BaseRemoteObjectStore implements RemoteBackupAdapter {
         sizeBytes: entry.sizeBytes,
         updatedAt: entry.updatedAt,
       }))
-      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')) || b.id.localeCompare(a.id))
   }
 
   async uploadBackup(name: string, blob: Blob): Promise<RemoteBackupEntry> {
@@ -1478,8 +1479,10 @@ class WebDavRemoteObjectStore extends BaseRemoteObjectStore {
 
   private authHeaders(): Record<string, string> {
     if (!this.config.username && !this.config.password) return {}
+    // btoa only accepts Latin-1, so encode the credentials as UTF-8 bytes first.
+    const credentials = textEncoder.encode(`${this.config.username}:${this.config.password}`)
     return {
-      Authorization: `Basic ${btoa(`${this.config.username}:${this.config.password}`)}`,
+      Authorization: `Basic ${btoa(String.fromCharCode(...credentials))}`,
     }
   }
 

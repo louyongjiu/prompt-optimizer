@@ -22,8 +22,7 @@
 如果你要判断“现在代码到底怎么发请求”，请回到：
 
 - [../current-spec.md](../current-spec.md)
-- [../manual-acceptance.md](../manual-acceptance.md)
-- [../real-api-samples/](../real-api-samples/)
+- [对比与智能改写端到端回归](../../../../tests/e2e/test/basic-system-compare-test.spec.ts)
 
 ## 文件说明
 

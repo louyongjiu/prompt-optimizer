@@ -56,8 +56,7 @@ const assertValidPreferenceKey: (
 
 // 需要导出的UI配置键 - 白名单验证
 const UI_SETTINGS_KEYS = [
-  FUNCTION_MODEL_KEYS.EVALUATION_MODEL,
-  FUNCTION_MODEL_KEYS.IMAGE_RECOGNITION_MODEL,
+  ...Object.values(FUNCTION_MODEL_KEYS),
   "app:settings:ui:theme-id",
   "app:settings:ui:preferred-language",
   "app:settings:ui:builtin-template-language",
@@ -156,6 +155,7 @@ const isValidSettingKey = (key: string): boolean => {
     UI_SETTINGS_KEYS.includes(normalizedKey as any) &&
     normalizedKey.length <= 50 &&
     normalizedKey.length > 0 &&
+    // eslint-disable-next-line no-control-regex
     !/[<>"\\'&\x00-\x1f\x7f-\x9f]/.test(normalizedKey)
   ); // 排除危险字符和控制字符
 };
@@ -167,6 +167,7 @@ const isValidSettingValue = (value: any): value is string => {
   return (
     typeof value === "string" &&
     value.length <= 1000 && // 限制值的长度
+    // eslint-disable-next-line no-control-regex
     !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(value)
   ); // 排除控制字符
 };
@@ -327,6 +328,9 @@ export class PreferenceService implements IPreferenceService {
    * @returns 键名列表
    */
   async keys(): Promise<string[]> {
+    if (this.storageProvider.getEntriesByPrefix) {
+      return (await this.storageProvider.getEntriesByPrefix(this.PREFIX)).map(([key]) => key.slice(this.PREFIX.length));
+    }
     // 由于IStorageProvider没有getAllKeys方法，我们只能返回已知的键
     // 这是一个限制，但在大多数情况下应该足够了
     return Array.from(this.keyCache);
@@ -337,9 +341,23 @@ export class PreferenceService implements IPreferenceService {
    */
   async clear(): Promise<void> {
     try {
-      const prefKeys = Array.from(this.keyCache);
-      for (const key of prefKeys) {
-        await this.delete(key);
+      if (typeof this.storageProvider.deleteByPrefix === "function") {
+        await this.storageProvider.deleteByPrefix(this.PREFIX);
+        this.keyCache.clear();
+        return;
+      }
+      const prefKeys = Array.from(new Set([...await this.keys(), ...this.keyCache]));
+      if (typeof this.storageProvider.batchUpdate === "function" && prefKeys.length > 0) {
+        await this.storageProvider.batchUpdate(
+          prefKeys.map((key) => ({
+            key: this.getPrefKey(key),
+            operation: "remove" as const,
+          })),
+        );
+      } else {
+        for (const key of prefKeys) {
+          await this.delete(key);
+        }
       }
       this.keyCache.clear();
     } catch (error) {
